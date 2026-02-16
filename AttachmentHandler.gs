@@ -268,15 +268,45 @@ function extractFromUrlToApi(message, rule) {
       return [];
     }
 
-    const uuid = match[1];
-    Logger.log(`[CustomExtraction] Extracted UUID: ${uuid}`);
+    let uuid = match[1];
+    Logger.log(`[CustomExtraction] Extracted value: ${uuid}`);
+
+    // If base64 decoding is required, decode the captured group
+    if (rule.requiresBase64Decode) {
+      try {
+        Logger.log('[CustomExtraction] Base64 decoding enabled, decoding...');
+        const decoded = Utilities.base64Decode(uuid, Utilities.Charset.UTF_8);
+        const decodedString = Utilities.newBlob(decoded).getDataAsString();
+        Logger.log(`[CustomExtraction] Decoded string: ${decodedString}`);
+
+        // Now extract UUID from the decoded URL
+        const uuidPattern = /uid=([a-f0-9-]+)/i;
+        const uuidMatch = decodedString.match(uuidPattern);
+
+        if (!uuidMatch || uuidMatch.length < 2) {
+          Logger.log('[CustomExtraction] Could not extract UUID from decoded URL');
+          return [];
+        }
+
+        uuid = uuidMatch[1];
+        Logger.log(`[CustomExtraction] Extracted UUID from decoded URL: ${uuid}`);
+      } catch (decodeError) {
+        Logger.log(`[CustomExtraction] Base64 decode error: ${decodeError.message}`);
+        return [];
+      }
+    }
 
     // Build API endpoint
     const apiUrl = rule.apiEndpoint.replace('{UUID}', uuid);
     Logger.log(`[CustomExtraction] Downloading from: ${apiUrl}`);
 
     // Download PDF from API
+    // Include headers to mimic browser request (API may validate Referer)
     const response = UrlFetchApp.fetch(apiUrl, {
+      headers: {
+        'Referer': `https://mei-avivim.digitalnow.co.il/invoice.html?uid=${uuid}`,
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      },
       muteHttpExceptions: true,
       followRedirects: true
     });
