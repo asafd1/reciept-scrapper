@@ -16,10 +16,7 @@ const CONFIG = {
 
     // Allowed file types for receipt attachments
     allowedFileTypes: [
-      'application/pdf',
-      'image/png',
-      'image/jpeg',
-      'image/jpg'
+      'application/pdf'
     ]
   },
 
@@ -27,20 +24,20 @@ const CONFIG = {
   email: {
     // Gmail labels to filter (OR logic - matches any of these labels)
     // Example: ['receipts', 'invoices']
-    labels: ['receipts'],
+    labels: ['חשבוניות', 'חשבוניות/תרומות'],
 
     // Email senders to filter (OR logic - matches any of these)
     // Can use full email or @domain format
     // Example: ['noreply@amazon.com', '@uber.com', '@doordash.com']
     senders: [
-      'noreply@amazon.com',
-      '@uber.com'
+      '@iec.co.il',
+      '@meiavivim.co.il'
     ],
 
     // Subject line keywords to filter (OR logic - matches any)
     // Example: ['receipt', 'invoice', 'order confirmation']
     subjectKeywords: [
-      'receipt',
+      'חשבון',
       'invoice',
       'order confirmation'
     ],
@@ -52,7 +49,7 @@ const CONFIG = {
     markAsProcessed: true,
     processedLabel: 'receipts/processed',
 
-    // NEW: Time range configuration
+    // Time range configuration
     // Filter emails by date to process only recent receipts
     timeRange: {
       // Enable/disable time filtering (set to false to process all emails)
@@ -121,7 +118,7 @@ const CONFIG = {
     duplicateStrategy: 'skip'
   },
 
-  // Custom extraction settings (Phase 2)
+  // Custom extraction settings
   // For emails that don't have attachments but contain URLs to receipts
   customExtraction: {
     // Enable custom extraction for emails without attachments
@@ -132,13 +129,14 @@ const CONFIG = {
     rules: [
       {
         // Match emails from this sender (can use partial match like '@domain.com')
-        sender: '@mei-avivim.digitalnow.co.il',
+        sender: '@meiavivim.co.il',
 
         // Extraction method: 'url-to-api' (extract URL, then call API)
         method: 'url-to-api',
 
         // URL pattern to find in email body (regex)
-        urlPattern: 'https://mei-avivim\\.digitalnow\\.co\\.il/invoice\\.html\\?uid=([a-f0-9-]+)',
+        // The URL is base64 encoded in webversion.net redirect, so we look for that
+        urlPattern: 'https://webversion\\.net/[^"\']*\\?lstr=([A-Za-z0-9+/=]+)',
 
         // API endpoint template (use {UUID} placeholder)
         apiEndpoint: 'https://mei-avivim.digitalnow.co.il/api/getInvoicePDF?UUID={UUID}',
@@ -147,7 +145,10 @@ const CONFIG = {
         expectedContentType: 'application/pdf',
 
         // Friendly name for logging
-        name: 'Mei Avivim Invoice'
+        name: 'Mei Avivim Invoice',
+
+        // Special flag: this URL needs base64 decoding
+        requiresBase64Decode: true
       }
 
       // Add more rules for other senders here
