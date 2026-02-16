@@ -9,7 +9,7 @@ const CONFIG = {
   drive: {
     // REQUIRED: Your Google Drive folder ID where receipts will be saved
     // To find: Open the folder in Drive, the ID is in the URL after /folders/
-    baseFolderId: 'FOLDER_ID_HERE',
+    baseFolderId: 'YOUR_GOOGLE_DRIVE_FOLDER_ID',
 
     // Create year-based subfolders (e.g., 2026/, 2027/)
     createYearFolders: true,
@@ -101,7 +101,7 @@ const CONFIG = {
     sendNotifications: true,
 
     // REQUIRED: Email address to receive error notifications
-    notificationEmail: 'USER_EMAIL_HERE',
+    notificationEmail: 'you@example.com',
 
     // Skip failed emails and continue processing (recommended)
     skipFailedEmails: true,
