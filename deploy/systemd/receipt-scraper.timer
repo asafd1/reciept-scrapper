@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily receipt processing
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=receipt-scraper.service
+
+[Install]
+WantedBy=timers.target

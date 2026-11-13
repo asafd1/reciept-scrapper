@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -56,6 +57,16 @@ def load_settings(path: Path) -> tuple[str, str]:
 
 
 def _read_token(account: str = CREDENTIAL_ACCOUNT) -> str:
+    if sys.platform.startswith("linux"):
+        if account != "runtime":
+            raise ConnectionCheckError("Linux supports only the read-only runtime credential.")
+        try:
+            token = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "bws-token").read_text(encoding="utf-8").strip()
+            if not token or any(c.isspace() for c in token):
+                raise ValueError
+            return token
+        except (KeyError, OSError, UnicodeError, ValueError):
+            raise ConnectionCheckError("Linux BWS runtime credential is missing or inaccessible.") from None
     if sys.platform != "win32":
         raise ConnectionCheckError("This setup requires Windows Credential Manager.")
     try:

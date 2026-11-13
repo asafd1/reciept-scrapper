@@ -1,0 +1,16 @@
+[Unit]
+Description=Receipt Scraper unattended processing
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=receipt-scraper
+Group=receipt-scraper
+WorkingDirectory=/opt/receipt-scraper
+LoadCredential=bws-token:/etc/receipt-scraper/bws-token
+ExecStart=/opt/receipt-scraper/.venv/bin/python -m src.main process --unattended
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/receipt-scraper/logs

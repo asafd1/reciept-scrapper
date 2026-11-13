@@ -1,0 +1,200 @@
+# Linux unattended deployment
+
+The target is `deploy-user@192.0.2.10`. The examples use `/opt/receipt-scraper` and a dedicated `receipt-scraper` account. System provisioning requires sudo. Do not enable the timer until the supervised checks below pass.
+
+## Provisioning
+
+On the host, install Python 3 with venv, pip, and Playwright's Chromium operating-system dependencies using the distribution's package manager. For Debian/Ubuntu, for example:
+
+```sh
+sudo apt update
+sudo apt install python3 python3-venv python3-pip
+sudo useradd --system --create-home --shell /usr/sbin/nologin receipt-scraper
+sudo usermod -aG receipt-scraper deploy-user
+sudo install -d -m 2770 -o receipt-scraper -g receipt-scraper /opt/receipt-scraper
+sudo install -d -o receipt-scraper -g receipt-scraper /opt/receipt-scraper/config /opt/receipt-scraper/logs
+sudo install -d -m 0700 /etc/receipt-scraper
+sudo -u receipt-scraper python3 -m venv /opt/receipt-scraper/.venv
+```
+
+Reconnect over SSH after the group change so the new session receives membership in `receipt-scraper`. Run `id -nG` and confirm that `receipt-scraper` appears before deploying. If it does not, run `sudo usermod -aG receipt-scraper deploy-user` and reconnect again. Without this membership, deployment fails when it changes the temporary directory's group. The service account owns the application; routine deployment performs writes as that account. The group also permits `deploy-user` to write to the top-level application directory and makes the private transfer directory accessible to the service account.
+
+The deployment script copies the application, local `config/config.yaml`, `config/bws.json`, `config/bws-google-auth.json`, and vendor YAML to `/opt/receipt-scraper`. It overwrites those three server configuration files with the Windows copies; review them and the vendor YAML before deployment. The script expects the standard paths shown above, permission to run commands as `receipt-scraper`, and an installed service. It does not copy the BWS runtime token.
+
+To allow the current script to use `sudo -n`, connect as `deploy-user` and create a sudoers file with the syntax-checked editor:
+
+```sh
+sudo visudo -f /etc/sudoers.d/receipt-scraper-deploy
+```
+
+Add this line, then save and exit:
+
+```sudoers
+deploy-user ALL=(receipt-scraper) NOPASSWD: ALL
+```
+
+Verify with `sudo -n -k -u receipt-scraper true && echo 'Service account access is available'`. This permits `deploy-user` to run any command as `receipt-scraper`, but does not itself grant passwordless root access. It does allow `deploy-user` to change the application and exercise the service account's access to its data and BWS-backed secrets. Verify root access separately with `sudo -n -k -u root true`; it should fail unless another rule grants passwordless root access. Remove the rule with `sudo rm /etc/sudoers.d/receipt-scraper-deploy` when it is no longer needed.
+
+Before the first deployment, copy the service and timer files from Windows to the host. From the repository root in PowerShell:
+
+```powershell
+scp deploy/systemd/receipt-scraper.service deploy/systemd/receipt-scraper.timer deploy-user@192.0.2.10:/tmp/
+```
+
+On the host, install the units and reload systemd. Do not enable the timer yet:
+
+```sh
+sudo install -m 0644 /tmp/receipt-scraper.service /tmp/receipt-scraper.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Before deploying, set `errors.send_notifications`, the recipient, and the verified Resend sender in the local configuration. Preserve the existing Google OAuth client, authorized-user JSON, and Resend API key in BWS. Runtime BWS access must be read-only for both projects. Google OAuth consent and BWS write operations remain explicit Windows provisioning steps; do not run them from the timer.
+
+From Windows, deploy the application and configuration. This also installs the Python dependencies into the virtual environment as `receipt-scraper`:
+
+```powershell
+.\scripts\Deploy-Linux.ps1 -HostAddress 192.0.2.10 -SshUser deploy-user
+```
+
+Add `-PrivateKey PATH` if SSH does not select the appropriate key automatically. After deployment, install Chromium and its system dependencies on the host:
+
+```sh
+cd /opt/receipt-scraper
+sudo .venv/bin/python -m playwright install-deps chromium
+sudo -u receipt-scraper .venv/bin/python -m playwright install chromium
+sudo -u receipt-scraper .venv/bin/python -m playwright --version
+```
+
+### Provision the Linux BWS token
+
+1. In Bitwarden Secrets Manager, select or create a runtime machine account with **Can read** access to both BWS projects configured in `config/bws.json` and `config/bws-google-auth.json`. Create a separate access token for Linux, with an appropriate expiry. Copy the token when Bitwarden displays it; it is not the personal vault API key or the temporary write-capable provisioning token. Using a separate token lets you rotate Linux without revoking the Windows token.
+2. Open an interactive SSH terminal as `deploy-user`. Run the following command, enter your Linux sudo password if prompted, and then paste the token at the `BWS token:` prompt. **The pasted token will not be displayed.** Press Enter. Paste only the token, without quotes. The command atomically replaces the file with a root-owned, mode-0600 file; it does not put the token in shell history or command arguments.
+
+   ```sh
+   sudo python3 - <<'PY'
+   import getpass
+   import os
+   import tempfile
+
+   token = getpass.getpass('BWS token: ').strip()
+   if not token or any(c.isspace() for c in token):
+       raise SystemExit('Token must be nonempty and contain no whitespace.')
+   directory = '/etc/receipt-scraper'
+   fd, temporary = tempfile.mkstemp(prefix='.bws-token-', dir=directory)
+   try:
+       with os.fdopen(fd, 'w', encoding='utf-8') as output:
+           output.write(token + '\n')
+       os.replace(temporary, directory + '/bws-token')
+   finally:
+       if os.path.exists(temporary):
+           os.unlink(temporary)
+   print('Runtime credential installed.')
+   PY
+   ```
+
+   If the prompt reports that input may be echoed, stop rather than paste; reconnect using an interactive terminal. Clear your clipboard afterwards. Do not send the token in chat or put it in a shell command, repository, or deployment archive.
+3. Check the file's permissions without displaying its contents:
+
+   ```sh
+   sudo stat -c '%U %G %a %n' /etc/receipt-scraper/bws-token
+   ```
+
+   The output should show `root root 600` and the path. The parent directory was created with mode 0700 in the provisioning steps above.
+4. After deployment and before enabling the timer, check authentication in a temporary systemd service with the same account and credential mechanism. This checks Gmail and Drive access without processing messages:
+
+   ```sh
+   sudo systemd-run --wait --pipe --collect \
+     --property=User=receipt-scraper \
+     --property=WorkingDirectory=/opt/receipt-scraper \
+     --property=LoadCredential=bws-token:/etc/receipt-scraper/bws-token \
+     /opt/receipt-scraper/.venv/bin/python -m src.main test-gmail
+   ```
+
+   Confirm both Gmail and Drive report success. The normal service uses the same `LoadCredential` mechanism: systemd supplies a private credential file and its `CREDENTIALS_DIRECTORY` environment variable is inherited by the BWS worker. Follow the dry-run and supervised live-run checks below to verify Resend and processing separately.
+
+For rotation, create a new read-only Linux token, repeat steps 2–4, and revoke the **old Linux token** only after the replacement is verified. Do not revoke a token still used by Windows. A running service retains its existing credential; each new systemd start receives the replacement. Starting or restarting the normal oneshot service performs a real processing run, so use the temporary authentication check above when you only intend to test the token.
+
+The service is a oneshot; systemd does not start another instance of the same unit while it is active. The persistent daily timer catches up after downtime. Monitor failed service exits with the host's independent monitoring. If the unit files change later, install the updated files in `/etc/systemd/system/` and run `sudo systemctl daemon-reload`.
+
+## Validation and rollout
+
+Keep the timer disabled throughout testing. These steps use a temporary runtime drop-in so the actual service's account, credential, working directory, and sandbox settings are tested. The runtime drop-in disappears at reboot, but remove it explicitly before enabling the timer.
+
+1. Validate the deployed configuration and check that the temporary override file does not already exist:
+
+   ```sh
+   cd /opt/receipt-scraper
+   sudo -u receipt-scraper .venv/bin/python -m src.main validate-config
+   sudo test ! -e /run/systemd/system/receipt-scraper.service.d/override.conf && echo 'No runtime override exists'
+   ```
+
+   If the second command does not print the confirmation, inspect the existing override and preserve it; do not overwrite or remove someone else's configuration. Authentication was checked in the previous section with `test-gmail`; confirm it reported both Gmail and Drive OK before continuing.
+
+2. Create the dry-run override:
+
+   ```sh
+   sudo systemctl edit --runtime receipt-scraper.service
+   ```
+
+   Add these lines in the editable area above the comment marker, save, and exit. The empty `ExecStart=` clears the original command before replacing it.
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/opt/receipt-scraper/.venv/bin/python -m src.main process --unattended --dry-run --limit 1
+   ```
+
+   For nano, save with Ctrl+O, Enter, and exit with Ctrl+X. `systemctl edit` reloads the unit automatically. Confirm the override and start the service:
+
+   ```sh
+   systemctl cat receipt-scraper.service
+   sudo systemctl start receipt-scraper.service
+   sudo systemctl show receipt-scraper.service -p Result -p ExecMainCode -p ExecMainStatus
+   sudo journalctl -u receipt-scraper.service -n 100 --no-pager
+   ```
+
+   Check that the effective override contains `--dry-run --limit 1`, `Result=success`, and `ExecMainStatus=0`. The journal should show the dry run. Check the configured recipient's inbox for its consolidated summary. This run reads at most one matching message and must not save a receipt or add a Gmail label. An empty batch cannot verify receipt extraction.
+
+3. Change the same temporary override to a supervised live run:
+
+   ```sh
+   sudo systemctl edit --runtime receipt-scraper.service
+   ```
+
+   Replace its contents with:
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/opt/receipt-scraper/.venv/bin/python -m src.main process --unattended --limit 1
+   ```
+
+   Save and exit. This run can save a receipt to Drive and label a Gmail message. Confirm the override, then run and inspect it:
+
+   ```sh
+   systemctl cat receipt-scraper.service
+   sudo systemctl start receipt-scraper.service
+   sudo systemctl show receipt-scraper.service -p Result -p ExecMainCode -p ExecMainStatus
+   sudo journalctl -u receipt-scraper.service -n 100 --no-pager
+   ```
+
+   Confirm `Result=success`, `ExecMainStatus=0`, and a new summary email. In Gmail, inspect the matched message and check its configured processed label; in Drive, inspect the saved receipt in the configured folder. A duplicate may already be in Drive and should be reported as such. An empty or unresolved batch does not establish that saving and labeling work: resolve the vendor or select an appropriate existing test message through the normal Gmail filters, then repeat the supervised run. Do not label an unresolved message manually just to pass this check.
+
+4. Remove **only the runtime override created above**, reload systemd, and verify that the normal command is restored:
+
+   ```sh
+   sudo rm /run/systemd/system/receipt-scraper.service.d/override.conf
+   sudo systemctl daemon-reload
+   systemctl cat receipt-scraper.service
+   ```
+
+   Confirm the effective configuration no longer has the temporary `--dry-run` or `--limit 1` override. If a test failed, leave the timer disabled and diagnose it before continuing.
+
+5. After all checks pass, enable the daily timer and verify its next run:
+
+```sh
+sudo systemctl enable --now receipt-scraper.timer
+systemctl list-timers receipt-scraper.timer
+```
+
+For later changes, run `python -m src.main process` interactively on Windows. Approve discovery for unresolved vendors, then review or edit the AI-suggested issuer key and display name. Review the replay-verified YAML before deploying with `scripts/Deploy-Linux.ps1 -HostAddress 192.0.2.10 -SshUser deploy-user -PrivateKey PATH`. Unresolved messages are left unlabelled for a later run.

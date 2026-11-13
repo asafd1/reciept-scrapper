@@ -111,6 +111,7 @@ class EmailProcessor:
     def __init__(self, client: GmailClient, cfg: AppConfig):
         self.client = client
         self.cfg = cfg
+        self.strict_errors = False
 
     def get_receipt_threads(self) -> list[dict]:
         """
@@ -147,6 +148,8 @@ class EmailProcessor:
                 group = threads.setdefault(message.thread_id, {"thread_id": message.thread_id, "messages": []})
                 group["messages"].append(message)
             except Exception:
+                if self.strict_errors:
+                    raise
                 logger.exception("Failed to fetch message %s", stub["id"])
 
         return list(threads.values())
@@ -184,6 +187,8 @@ class EmailProcessor:
         label_name = self.cfg.email.processed_label
         label_id = self._get_or_create_label(label_name)
         if not label_id:
+            if self.strict_errors:
+                raise RuntimeError("Gmail label unavailable")
             return
 
         try:
@@ -194,6 +199,8 @@ class EmailProcessor:
             ).execute()
             logger.debug("Message %s marked as processed", message_id)
         except HttpError as e:
+            if self.strict_errors:
+                raise
             logger.warning("Could not mark message as processed: %s", e)
 
     # ------------------------------------------------------------------
@@ -220,5 +227,7 @@ class EmailProcessor:
             return new_label["id"]
 
         except HttpError as e:
+            if self.strict_errors:
+                raise
             logger.warning("Could not get/create label '%s': %s", name, e)
             return None
