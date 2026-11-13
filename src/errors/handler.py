@@ -45,6 +45,9 @@ class ErrorHandler:
         self.skipped = 0
         self.consecutive_errors = 0
         self.errors: list[ErrorRecord] = []
+        self.scanned = 0
+        self.duplicates = 0
+        self.unresolved = []
 
     # ------------------------------------------------------------------
     # Recording
@@ -102,30 +105,50 @@ class ErrorHandler:
     # Notifications
     # ------------------------------------------------------------------
 
-    def send_notification(self, critical_error: Optional[Exception] = None) -> None:
+    def send_notification(self, critical_error: Optional[Exception] = None, unattended: bool = False) -> bool:
         if not self.cfg.errors.send_notifications:
-            return
+            return False
 
         recipient = self.cfg.errors.notification_email
         if not recipient:
             logger.warning("[ErrorHandler] Notification email not configured")
-            return
+            return False
 
         subject = (
             "Receipt Scraper: Critical Error"
             if critical_error
             else f"Receipt Scraper: Processing Complete ({self.failed} errors)"
         )
-        body = self._build_body(critical_error)
+        body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
 
         try:
             self._send_email(recipient, subject, body)
             logger.info("[ErrorHandler] Notification accepted by Resend for %s", recipient)
+            return True
         except NotificationError as exc:
             logger.warning("[ErrorHandler] Failed to send notification: %s", exc)
         except Exception:
             # Third-party errors can include authorization headers or message data.
             logger.warning("[ErrorHandler] Failed to send notification; diagnostic details withheld")
+
+        return False
+
+    def _unattended_body(self, critical_error: Optional[Exception]) -> str:
+        lines = ["Receipt Scraper unattended run", f"Scanned: {self.scanned}",
+                 f"Saved: {self.successful}", f"Duplicates: {self.duplicates}",
+                 f"Unresolved: {len(self.unresolved)}", f"Failed: {self.failed}",
+                 f"Stopped early: {'yes' if critical_error else 'no'}"]
+        if critical_error:
+            phase = str(critical_error)
+            if phase not in {"configuration", "Google authentication", "Drive validation", "message processing"}:
+                phase = "processing"
+            lines.append(f"Stopped during {phase}.")
+        if critical_error or self.failed:
+            lines.append("An operational failure occurred; inspect service logs.")
+        for message_id, sender in self.unresolved:
+            lines.append(f"Unresolved message {message_id} ({sender}): vendor flow requires review")
+            lines.append("  python -m src.main process")
+        return "\n".join(lines)
 
     def _build_body(self, critical_error: Optional[Exception]) -> str:
         lines = ["=== Receipt Scraper Processing Summary ===\n"]

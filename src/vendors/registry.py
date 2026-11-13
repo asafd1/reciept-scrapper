@@ -50,11 +50,11 @@ class VendorRegistry:
             raise ValueError("Ambiguous vendor match: " + ", ".join(v.id for v in matches))
         return matches[0] if matches else None
 
-    def save(self, vendor: Vendor) -> Path:
+    def save(self, vendor: Vendor, previous_id: str | None = None) -> Path:
         """Atomically promote a replay-verified recipe, retaining the previous revision."""
         vendor = Vendor.model_validate(vendor.model_dump())
         self.directory.mkdir(parents=True, exist_ok=True)
-        path = self.paths.get(vendor.id, self.directory / f"{vendor.id}.yaml")
+        path = self.paths.get(previous_id or vendor.id, self.directory / f"{vendor.id}.yaml")
         fd, temporary = tempfile.mkstemp(dir=self.directory, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:

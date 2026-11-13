@@ -246,29 +246,23 @@ keywords, so a receipt mentioning Reddit or LinkedIn is not excluded solely for
 mentioning them. Matching messages still need a PDF attachment or vendor flow.
 
 ```powershell
-python -m src.main process                     # Prompt on unknown/broken vendor
-python -m src.main process --no-discovery      # Stop on unknown/broken vendor
-python -m src.main process --dry-run           # Extract/report; no uploads, labels, or learning
-python -m src.main learn-vendor --message-id <gmail-message-id>
-python -m src.main learn-vendor --message-id <gmail-message-id> --vendor-id example-vendor --vendor-name "Example Vendor"
+python -m src.main process                     # Prompt on unknown/broken vendors
+python -m src.main process --no-discovery      # Leave unresolved vendors for later
+python -m src.main process --dry-run           # Report without uploads or discovery
 ```
 
-Approval names the message, explains that its body and browser observations will
-be sent to Codex using your ChatGPT login, and lists the network hosts in scope.
-Declining stops the run.
-Approval applies only to that discovery session; further failures prompt again.
-Discovery writes step actions, outcomes, approved and blocked host names, replay
-results, and categorized failure reasons to the configured scraper log. It does
-not write email bodies, page content, full URLs, selectors, or planner output.
-In a noninteractive process, discovery stops with exit code 2. To explicitly
-authorize a single noninteractive discovery, use `learn-vendor ... --approve`.
-There is no blanket auto-approval flag on `process`.
+The regular run handles up to 50 matching threads by default. For unknown or broken
+vendors without attachments, it asks permission to send email and browser context
+to Codex and inspect links on the listed hosts. AI discovers a reusable download
+recipe and suggests the issuer's key, display name, and matching pattern. Review
+and optionally edit the key and name before approving. The recipe is saved only
+when a fresh replay downloads a valid PDF, then the same message is processed.
+Repairs use the existing identity as the starting point.
 
-`learn-vendor` creates or repairs a recipe without uploading receipts or labeling
-mail. For a new vendor, provide its unique issuer-based `--vendor-id` and
-`--vendor-name` (or enter them interactively). For shared senders, provide
-`--subject-pattern` to distinguish this issuer. Existing matching recipes are
-repaired in place, preserving their identity and display name.
+Declined or failed discoveries leave messages unlabelled and continue the batch.
+Unattended runs never prompt or discover; run `python -m src.main process`
+interactively to resolve the messages listed in their summary. Discovery logs
+step outcomes and categorized failures without email bodies or signed URLs.
 
 Processing first tries allowed attachments, then a matching vendor flow, then
 legacy inline auto-detection rules if no vendor matched. Unknown or broken flows

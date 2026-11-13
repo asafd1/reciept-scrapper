@@ -81,17 +81,17 @@ class VendorLearner:
         self.planner = planner
         self.engine = engine or VendorEngine(cfg)
 
-    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None, subject_pattern=None):
+    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None, subject_pattern=None, review=None):
         sender = parseaddr(message.get_from())[1].lower()
         if not sender or "@" not in sender:
             raise ValueError("Cannot learn a vendor without a valid sender address")
         hosts = allowed_hosts if allowed_hosts is not None else discovery_hosts(message, existing)
-        if not existing and (not vendor_id or not vendor_name):
+        if not existing and not review and (not vendor_id or not vendor_name):
             raise ValueError("New vendor discovery requires a vendor ID and display name")
         identifier = existing.id if existing else vendor_id
         if not existing and identifier in self.registry.vendors:
             raise ValueError(f"Vendor id already exists: {identifier}; use an explicit vendor id")
-        if not existing:
+        if not existing and vendor_id and vendor_name:
             Match(senders=[sender], subject_pattern=subject_pattern)
             Vendor(id=identifier, name=vendor_name, match=Match(senders=[sender], subject_pattern=subject_pattern))
         logger.info("Discovery started: vendor=%s message=%s approved_hosts=%s max_steps=%d",
@@ -143,7 +143,7 @@ class VendorLearner:
                     if not any(s.action == "extract" and s.source == "body" for s in steps):
                         raise ValueError("Learned recipe must extract its input from the email body")
                     candidate = Vendor(
-                        id=identifier, name=existing.name if existing else vendor_name,
+                        id=identifier or "pending-discovery", name=existing.name if existing else (vendor_name or "Pending discovery"),
                         display_name=existing.display_name if existing else vendor_name,
                         vendor_key=existing.vendor_key if existing else None,
                         document_type=existing.document_type if existing else None,
@@ -151,6 +151,24 @@ class VendorLearner:
                         match=existing.match if existing else Match(senders=[sender], subject_pattern=subject_pattern),
                         allowed_hosts=hosts, steps=steps, timeout=self.cfg.discovery.timeout,
                     )
+                    if review:
+                        identity_context = dict(context, task="identify_vendor", observation=session.observe(),
+                                                taken_vendor_ids=list(self.registry.vendors))
+                        if existing:
+                            identity = {"vendor_id": existing.id, "vendor_name": existing.display_name or existing.name,
+                                        "subject_pattern": existing.match.subject_pattern}
+                        else:
+                            identity = planner.next_step(identity_context).get("identity")
+                            if not isinstance(identity, dict):
+                                raise ValueError("AI did not identify the receipt issuer")
+                        approved = review(message, identity, self.registry, existing)
+                        if not approved:
+                            raise ValueError("Vendor approval declined; no config changed")
+                        candidate.id = approved["vendor_id"]
+                        candidate.name = candidate.display_name = approved["vendor_name"]
+                        candidate.match.subject_pattern = approved.get("subject_pattern")
+                        candidate = Vendor.model_validate(candidate.model_dump())
+                        identifier = candidate.id
                     break
         if candidate is None:
             logger.warning("Discovery failed: vendor=%s reason=step budget exhausted", identifier)
@@ -164,6 +182,6 @@ class VendorLearner:
             raise
         if not attachments:
             raise ValueError("Replay failed; vendor config was not changed")
-        path = self.registry.save(candidate)
+        path = self.registry.save(candidate, previous_id=existing.id if existing else None)
         logger.info("Discovery completed: vendor=%s verified_config=%s", identifier, path.name)
         return candidate, attachments, path

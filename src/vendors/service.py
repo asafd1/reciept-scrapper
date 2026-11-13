@@ -26,7 +26,9 @@ class ReceiptResolver:
         vendor = self.registry.match(message) if self.registry else None
         try:
             if vendor and (vendor.steps or vendor.legacy_rule):
-                return self.engine.run(vendor, message)
+                result = self.engine.run(vendor, message)
+                if result:
+                    return result
             result = extract_from_email_body(message, self.cfg)
             if result:
                 for receipt in result:
@@ -37,17 +39,14 @@ class ReceiptResolver:
         if dry_run:
             return []
         if not self.registry or not self.allow_discovery or not self.cfg.discovery.enabled:
-            raise DiscoveryRequired(f"Message {message.id} needs vendor discovery. Run learn-vendor to create or repair its config.")
+            raise DiscoveryRequired(f"Message {message.id} needs vendor discovery. Run python -m src.main process interactively.")
         hosts = discovery_hosts(message, vendor)
         if not self.approve(message, vendor, hosts):
             raise DiscoveryRequired(f"Discovery declined for message {message.id}; stopped without marking it processed")
-        identity = {}
-        if not vendor:
-            if not self.vendor_identity:
-                raise DiscoveryRequired("A vendor ID and display name are required; use learn-vendor with --vendor-id and --vendor-name")
-            identity = self.vendor_identity(message)
+        if not self.vendor_identity:
+            raise DiscoveryRequired("Interactive vendor approval is required")
         try:
-            _, attachments, path = VendorLearner(self.cfg, self.registry).learn(message, vendor, hosts, **identity)
+            _, attachments, path = VendorLearner(self.cfg, self.registry).learn(message, vendor, hosts, review=self.vendor_identity)
         except Exception as exc:
             raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc
         logger.info("Verified vendor config saved: %s", path)

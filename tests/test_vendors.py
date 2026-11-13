@@ -16,7 +16,7 @@ from config.loader import load_config
 from src.errors.handler import ErrorHandler
 from src.gmail.processor import EmailMessage, EmailProcessor
 from src.gmail.query_builder import build_gmail_query
-from src.main import _run, cli
+from src.main import _approve_discovery, _review_vendor_identity, _run, cli
 from src.receipts import prepare_receipt
 from src.vendors.discovery import VendorLearner, discovery_hosts
 from src.vendors.engine import FlowSession, VendorEngine
@@ -59,6 +59,12 @@ class VendorTests(unittest.TestCase):
         planner = Mock()
         planner.next_step.side_effect = [{"step": s.model_dump(exclude_none=True)} for s in (vendor or recipe()).steps]
         return planner
+
+    def test_discovery_confirmation_defaults_to_yes(self):
+        with patch("src.main.sys.stdin.isatty", return_value=True), \
+             patch("src.main.click.confirm", return_value=True) as confirm:
+            self.assertTrue(_approve_discovery(message(), None, ["example.com"]))
+        self.assertTrue(confirm.call_args.kwargs["default"])
 
     def test_dynamic_recipe_uses_each_message_not_sample_url(self):
         with patch("src.vendors.engine.download_pdf", return_value=PDF) as download:
@@ -167,6 +173,35 @@ class VendorTests(unittest.TestCase):
                 VendorLearner(self.cfg, self.registry, self.planner()).learn(message(), recipe())
         self.assertEqual(path.read_bytes(), original)
         self.assertFalse(path.with_suffix(".yaml.bak").exists())
+
+    def test_ai_discovery_reviews_identity_before_saving_and_replays_edits(self):
+        planner = self.planner()
+        planner.next_step.side_effect = [
+            *[{"step": step.model_dump(exclude_none=True)} for step in recipe().steps],
+            {"identity": {"vendor_id": "suggested", "vendor_name": "Suggested", "subject_pattern": None}},
+        ]
+        review = Mock(return_value={"vendor_id": "approved", "vendor_name": "Approved", "subject_pattern": None})
+        with patch("src.vendors.engine.download_pdf", return_value=PDF):
+            vendor, attachments, path = VendorLearner(self.cfg, self.registry, planner).learn(message(), review=review)
+        self.assertEqual(vendor.id, "approved")
+        self.assertEqual(attachments[0]["vendor_name"], "Approved")
+        self.assertTrue(path.exists())
+        self.assertEqual(review.call_args.args[1]["vendor_id"], "suggested")
+
+    def test_final_decline_does_not_save_recipe(self):
+        with patch("src.vendors.engine.download_pdf", return_value=PDF):
+            with self.assertRaisesRegex(ValueError, "approval declined"):
+                VendorLearner(self.cfg, self.registry, self.planner()).learn(message(), recipe(), review=Mock(return_value=None))
+        self.assertFalse(list(Path(self.temp.name).glob("*.yaml")))
+
+    def test_final_review_retries_invalid_and_duplicate_keys(self):
+        self.registry.save(recipe("taken"))
+        with patch("src.main.sys.stdin.isatty", return_value=True), \
+             patch("src.main.click.prompt", side_effect=["BAD KEY", "taken", "approved", " ", "Approved"]), \
+             patch("src.main.click.confirm", return_value=True):
+            identity = _review_vendor_identity(message(), {"vendor_id": "suggested", "vendor_name": "Suggested"}, self.registry)
+        self.assertEqual(identity["vendor_id"], "approved")
+        self.assertEqual(identity["vendor_name"], "Approved")
 
     def test_repair_keeps_id_and_backs_up_previous_config(self):
         path = self.registry.save(recipe())
@@ -279,13 +314,12 @@ class VendorTests(unittest.TestCase):
         processor.mark_message_as_processed.assert_called_once_with("m1")
         self.assertEqual(storage.save_receipt.call_count, 1)
 
-    def test_pause_propagates_past_skip_failed_emails(self):
+    def test_unresolved_discovery_continues_without_marking_message(self):
         processor, resolver = Mock(), Mock()
         processor.get_receipt_threads.return_value = [{"thread_id": "t1", "messages": [message()]}]
         resolver.resolve.side_effect = DiscoveryRequired("approval required")
         with patch("src.main.extract_attachments", return_value=[]):
-            with self.assertRaises(DiscoveryRequired):
-                _run(processor, Mock(), ErrorHandler(self.cfg), self.cfg, False, resolver)
+            _run(processor, Mock(), ErrorHandler(self.cfg), self.cfg, False, resolver)
         processor.mark_message_as_processed.assert_not_called()
 
     def test_validation_cli_includes_vendor_files(self):

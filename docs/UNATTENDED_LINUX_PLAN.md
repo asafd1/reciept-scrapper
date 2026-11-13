@@ -43,7 +43,7 @@ the updated application and vendor files to Linux over SSH.
      at the end of every unattended run, including a clean or empty run. Include
      saved, duplicate, unresolved, failed, and scanned counts as applicable.
    - List unresolved messages with useful sanitized context and an example Windows
-     `learn-vendor --message-id ...` command. The developer supplies or confirms
+     `python -m src.main process` command. The user reviews or edits
      the issuer ID and name, reviews the hosts, and approves discovery explicitly.
    - Include operational failures and whether the run stopped early. Never put
      secret values, signed URLs, receipt contents, email bodies, browser page

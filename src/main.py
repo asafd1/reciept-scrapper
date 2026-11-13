@@ -12,7 +12,9 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import os
+import re
 import sys
+from email.utils import parseaddr
 
 import click
 
@@ -26,8 +28,9 @@ from src.extractors.attachment import extract_attachments
 from src.storage.drive import DriveStorage
 from src.errors.handler import ErrorHandler
 from src.receipts import prepare_receipt
-from src.vendors.discovery import VendorLearner, discovery_hosts
+from src.vendors.discovery import discovery_hosts
 from src.vendors.registry import VendorRegistry
+from src.vendors.schema import Match, Vendor
 from src.vendors.service import DiscoveryRequired, ReceiptResolver
 
 
@@ -57,8 +60,12 @@ def cli() -> None:
               help="Set log level to DEBUG")
 @click.option("--discovery/--no-discovery", default=True, show_default=True,
               help="Ask before learning or repairing a vendor; never auto-approve discovery")
-def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discovery: bool) -> None:
+@click.option("--unattended", is_flag=True, help="Run without discovery and send one summary.")
+def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discovery: bool, unattended: bool) -> None:
     """Process receipt emails and save PDFs to Google Drive."""
+    if unattended:
+        _process_unattended(config, dry_run, limit, verbose)
+        return
     cfg = _load_and_log(config, verbose)
     if limit is not None and limit < 1:
         raise click.BadParameter("must be positive", param_hint="--limit")
@@ -86,7 +93,7 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
 
     error_handler = ErrorHandler(cfg)
     processor = EmailProcessor(client, cfg)
-    resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_prompt_vendor_identity)
+    resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_review_vendor_identity)
 
     critical_error: Exception | None = None
     try:
@@ -103,6 +110,48 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
             error_handler.send_notification(critical_error)
 
     sys.exit(1 if critical_error or error_handler.failed else 0)
+
+
+def _process_unattended(config, dry_run, limit, verbose):
+    handler = None
+    critical = None
+    phase = "configuration"
+    try:
+        if limit is not None and limit < 1:
+            raise ValueError("Invalid limit")
+        # Load first so notification can be attempted for subsequent startup failures.
+        cfg = load_config(config)
+        handler = ErrorHandler(cfg)
+        _setup_logging(cfg, verbose)
+        if limit is not None:
+            cfg.email.max_threads_per_run = limit
+        if cfg.vendors.enabled:
+            VendorRegistry(cfg.vendors.directory)
+        phase = "Google authentication"
+        client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                             cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+        client.authenticate()
+        phase = "Drive validation"
+        storage = DriveStorage(client, cfg)
+        if not dry_run and not storage.validate():
+            raise RuntimeError("Drive validation failed")
+        processor = EmailProcessor(client, cfg)
+        processor.strict_errors = True
+        resolver = ReceiptResolver(cfg, None, allow_discovery=False)
+        phase = "message processing"
+        _run(processor, storage, handler, cfg, dry_run, resolver, unattended=True)
+    except Exception:
+        critical = RuntimeError(phase)
+        logging.getLogger(__name__).error("Unattended run stopped during %s; details withheld", phase)
+    if handler is None:
+        click.echo("Unable to load configuration; summary delivery unavailable.", err=True)
+        raise click.exceptions.Exit(1)
+    click.echo(handler.summary())
+    delivered = handler.send_notification(critical, unattended=True)
+    if not delivered:
+        logging.getLogger(__name__).error("Unattended summary delivery failed or is not configured")
+    if critical or handler.failed or not delivered:
+        raise click.exceptions.Exit(1)
 
 
 @cli.command("validate-config")
@@ -191,59 +240,39 @@ def _approve_discovery(message, vendor, hosts) -> bool:
     click.echo("Approved network hosts: " + ", ".join(hosts))
     click.echo("A config is saved only after a fresh replay downloads a valid PDF.")
     if not sys.stdin.isatty():
-        click.echo("Discovery requires an interactive terminal; rerun interactively or use learn-vendor --approve.")
+        click.echo("Discovery requires an interactive terminal; run python -m src.main process interactively.")
         return False
-    return click.confirm("Approve discovery for this message?", default=False)
+    return click.confirm("Approve discovery for this message?", default=True)
 
 
-def _prompt_vendor_identity(message):
+def _review_vendor_identity(message, identity, registry, existing=None):
     if not sys.stdin.isatty():
-        raise DiscoveryRequired("A vendor ID and display name are required; use learn-vendor with --vendor-id and --vendor-name")
-    name = click.prompt("Vendor display name (the receipt issuer)")
-    identifier = click.prompt("Vendor ID (lowercase ASCII letters, numbers, hyphens or dots)")
-    pattern = click.prompt("Subject regex to distinguish a shared sender (optional)", default="", show_default=False)
-    return {"vendor_id": identifier, "vendor_name": name, "subject_pattern": pattern or None}
-
-
-@cli.command("learn-vendor")
-@click.option("--config", "-c", default="config/config.yaml", show_default=True)
-@click.option("--message-id", required=True, help="Gmail message ID containing a receipt link")
-@click.option("--vendor-id", default=None, help="Existing vendor ID to repair, or a new unique ID")
-@click.option("--vendor-name", default=None, help="Display name of the receipt issuer for a new vendor")
-@click.option("--subject-pattern", default=None, help="Optional subject regex to distinguish a shared sender")
-@click.option("--approve", is_flag=True, help="Explicitly approve sending this message/page data to AI and browsing its links")
-@click.option("--verbose", "-v", is_flag=True)
-def learn_vendor(config, message_id, vendor_id, vendor_name, subject_pattern, approve, verbose):
-    """Learn or repair one vendor without saving to Drive or labeling mail."""
-    cfg = _load_and_log(config, verbose)
-    registry = VendorRegistry(cfg.vendors.directory)
-    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
-                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
-    try:
-        client.authenticate()
-    except ConnectionCheckError as exc:
-        raise click.ClickException(str(exc)) from None
-    except RefreshError:
-        raise click.ClickException("Google authorization could not be refreshed. Run: python -m src.main authorize-google") from None
-    raw = client.gmail.users().messages().get(userId="me", id=message_id, format="full").execute()
-    message = EmailMessage(raw)
-    matched = registry.match(message)
-    vendor = registry.vendors.get(vendor_id) if vendor_id else matched
-    if matched and vendor_id and matched.id != vendor_id:
-        raise click.ClickException(f"Message already matches {matched.id}; use that vendor ID to repair it")
-    hosts = discovery_hosts(message, vendor)
-    if not approve and not _approve_discovery(message, vendor, hosts):
-        raise click.ClickException("Discovery declined; no config changed")
-    if not vendor and (not vendor_id or not vendor_name):
-        identity = _prompt_vendor_identity(message)
-        vendor_id = vendor_id or identity["vendor_id"]
-        vendor_name = vendor_name or identity["vendor_name"]
-        subject_pattern = subject_pattern or identity["subject_pattern"]
-    try:
-        _, _, path = VendorLearner(cfg, registry).learn(message, vendor, hosts, vendor_id, vendor_name, subject_pattern)
-    except Exception as exc:
-        raise click.ClickException(f"Discovery failed; vendor config was not changed: {exc}") from exc
-    click.echo(f"Verified vendor config saved: {path}")
+        raise DiscoveryRequired("Vendor approval requires an interactive terminal")
+    click.echo(f"Discovered vendor: {identity.get('vendor_name')} (key: {identity.get('vendor_id')})")
+    while True:
+        values = {}
+        for field, label in (("vendor_id", "Vendor key"), ("vendor_name", "Vendor display name")):
+            while True:
+                value = click.prompt(label, default=identity.get(field) or "").strip()
+                try:
+                    if not value:
+                        raise ValueError("Value cannot be empty")
+                    if field == "vendor_id":
+                        Vendor(id=value, name="Vendor", match=Match(senders=["placeholder"]))
+                        if value in registry.vendors and (not existing or value != existing.id):
+                            raise ValueError("Vendor key already exists")
+                    values[field] = value
+                    break
+                except ValueError as exc:
+                    click.echo(f"Invalid value: {exc}", err=True)
+        pattern = identity.get("subject_pattern")
+        Match(senders=["placeholder"], subject_pattern=pattern)
+        values["subject_pattern"] = pattern
+        if click.confirm(f"Save vendor {values['vendor_id']} as {values['vendor_name']}?", default=True):
+            return values
+        if not click.confirm("Modify vendor details?", default=True):
+            return None
+        identity = values
 
 
 def _run(
@@ -253,9 +282,11 @@ def _run(
     cfg: AppConfig,
     dry_run: bool,
     resolver: ReceiptResolver | None = None,
+    unattended: bool = False,
 ) -> None:
     logger = logging.getLogger(__name__)
-    resolver = resolver or ReceiptResolver(cfg, _approve_discovery, vendor_identity=_prompt_vendor_identity)
+    resolver = resolver or ReceiptResolver(cfg, _approve_discovery,
+        vendor_identity=_review_vendor_identity)
     threads = processor.get_receipt_threads()
     logger.info("Processing %d thread(s)", len(threads))
 
@@ -270,6 +301,7 @@ def _run(
 
         try:
             for message in messages:
+                error_handler.scanned += 1
                 subject = message.get_subject()
                 sender = message.get_from()
                 logger.info('Message: "%s" from %s', subject, sender)
@@ -313,6 +345,7 @@ def _run(
                             if not final_filename:
                                 logger.info("Skipping duplicate source or content: %s", receipt.filename)
                                 error_handler.record_skipped("Duplicate file")
+                                error_handler.duplicates += 1
                                 message_saved = True
                                 continue
 
@@ -327,8 +360,15 @@ def _run(
                             if error_handler.should_stop():
                                 raise RuntimeError("Circuit breaker: too many consecutive errors")
 
-                except DiscoveryRequired:
-                    raise
+                except DiscoveryRequired as exc:
+                    if not unattended:
+                        click.echo(str(exc), err=True)
+                    message_complete = False
+                    safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(message.id))[:128]
+                    address = parseaddr(sender)[1]
+                    safe_sender = re.sub(r"[^A-Za-z0-9@._+-]", "", address)[:160] or "unknown sender"
+                    error_handler.unresolved.append((safe_id, safe_sender))
+                    continue
                 except Exception as exc:
                     message_complete = False
                     error_handler.record_failure(f'Message "{subject}"', exc)

@@ -1,0 +1,68 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from click.testing import CliRunner
+from config.config_schema import AppConfig
+from src.errors.handler import ErrorHandler
+from src.main import _run, cli
+from src.secrets.connection import ConnectionCheckError, _read_token
+from src.vendors.service import DiscoveryRequired
+
+
+class UnattendedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = AppConfig.model_validate({'drive': {'base_folder_id': 'root'}, 'vendors': {'directory': self.tmp.name}})
+
+    def test_unresolved_continues_without_label_and_does_not_enter_email(self):
+        processor, storage, resolver = Mock(), Mock(), Mock()
+        a, b = Mock(), Mock()
+        a.id, b.id = 'abc123', 'def456'
+        for m in (a, b):
+            m.get_subject.return_value = 'private body marker'
+            m.get_from.return_value = 'Person <person@example.com>'
+        processor.get_receipt_threads.return_value = [{'thread_id': 't', 'messages': [a, b]}]
+        resolver.resolve.side_effect = [DiscoveryRequired('secret exception'), DiscoveryRequired('broken')]
+        handler = ErrorHandler(self.cfg)
+        with patch('src.main.extract_attachments', return_value=[]):
+            _run(processor, storage, handler, self.cfg, False, resolver, unattended=True)
+        self.assertEqual(handler.scanned, 2)
+        self.assertEqual(len(handler.unresolved), 2)
+        self.assertEqual(handler.failed, 0)
+        processor.mark_message_as_processed.assert_not_called()
+        body = handler._unattended_body(False)
+        self.assertIn('python -m src.main process', body)
+        self.assertNotIn('secret exception', body)
+        self.assertNotIn('private body marker', body)
+
+    def test_unattended_sends_once_after_startup_failure(self):
+        with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient') as client, patch.object(ErrorHandler, 'send_notification', return_value=True) as notify:
+            client.return_value.authenticate.side_effect = RuntimeError('sensitive')
+            result = CliRunner().invoke(cli, ['process', '--unattended'])
+        self.assertEqual(result.exit_code, 1)
+        notify.assert_called_once()
+        self.assertNotIn('sensitive', result.output)
+
+    def test_notification_delivery_failure_returns_nonzero(self):
+        with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient'), patch('src.main.DriveStorage') as drive, patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'), patch.object(ErrorHandler, 'send_notification', return_value=False) as notify:
+            drive.return_value.validate.return_value = True
+            result = CliRunner().invoke(cli, ['process', '--unattended'])
+        self.assertEqual(result.exit_code, 1)
+        notify.assert_called_once()
+
+    def test_linux_credential_and_missing_credential(self):
+        with patch('src.secrets.connection.sys.platform', 'linux'), patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': self.tmp.name}):
+            with self.assertRaises(ConnectionCheckError):
+                _read_token()
+            Path(self.tmp.name, 'bws-token').write_text('token-value\n', encoding='utf-8')
+            self.assertEqual(_read_token(), 'token-value')
+            with self.assertRaises(ConnectionCheckError):
+                _read_token('provisioning')
+
+
+if __name__ == '__main__':
+    unittest.main()
