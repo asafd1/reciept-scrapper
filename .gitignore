@@ -1,0 +1,38 @@
+# Virtual environment
+.venv/
+
+# OAuth2 tokens — never commit these
+config/token.json
+config/credentials.json
+
+# Secrets
+.env
+.env.*
+!.env.example
+# Machine-specific configuration (sanitized examples are tracked)
+/config/config.yaml
+/config/bws.json
+/config/bws-google-auth.json
+config/bws-token-status.json
+config/bws-token-status.tmp
+
+# Vendor recipes can reveal personal services and contain receipt-specific data.
+# Review a recipe before adding an explicit ! exception below this rule.
+/config/vendors/*
+!/config/vendors/example.yaml.example
+!/config/vendors/arnona-tel-aviv.yaml
+!/config/vendors/iec.yaml
+!/config/vendors/mei-avivim.yaml
+
+# Logs and runtime data
+logs/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
+config/token_*.json
+.uv-cache/
+.test-venv/
+.playwright/
+config/vendors/*.bak

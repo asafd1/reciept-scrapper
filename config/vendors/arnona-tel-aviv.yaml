@@ -1,0 +1,51 @@
+version: 1
+id: arnona-tel-aviv
+name: arnona-tel-aviv
+display_name: ארנונה תל אביב
+document_type: bill
+match:
+  senders:
+  - arnonatlvdonotreply@arnona.tel-aviv.gov.il
+allowed_hosts:
+- apps.apple.com
+- arnona.tel-aviv.gov.il
+- bnc2smail.arnona.tel-aviv.gov.il
+- play.google.com
+- tel-aviv.digitalnow.co.il
+- uclicks.inforu.net
+- uclicks.smail1013.com
+- ufront1.inforu.net
+- www.facebook.com
+- www.instagram.com
+- www.tel-aviv.gov.il
+- www5.tel-aviv.gov.il
+steps:
+- action: extract
+  source: body
+  pattern: href=["'](https://tel-aviv\.digitalnow\.co\.il\?uuid=[^"'<>\s]+)["']
+  group: 1
+  decode_base64: false
+  target: receipt_url
+  headers: {}
+- action: navigate
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  value: '{receipt_url}'
+  headers: {}
+- action: wait_for
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  selector: '#root:not(:has([role="status"][aria-busy="true"]))'
+  headers: {}
+- action: download
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  selector: button[aria-label="הורדת חשבון הארנונה המלא"]
+  headers: {}
+timeout: 30

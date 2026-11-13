@@ -1,0 +1,9 @@
+# Copy to <vendor-id>.yaml and configure the matching rules for your vendor.
+# New vendor recipes are ignored by Git until explicitly reviewed for sharing.
+version: 1
+id: example-vendor
+name: Example Vendor
+display_name: Example Vendor
+match:
+  senders:
+    - billing@example.com

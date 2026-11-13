@@ -1,0 +1,225 @@
+"""Read-only BWS access. Never log SDK responses or secret values."""
+from __future__ import annotations
+
+import json
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from uuid import UUID
+
+CREDENTIAL_TARGET = "receipt-scraper/bws/local"
+CREDENTIAL_ACCOUNT = "runtime"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "bws.json"
+DEFAULT_GOOGLE_AUTH_CONFIG = DEFAULT_CONFIG.with_name("bws-google-auth.json")
+PROVISIONING_TARGET = CREDENTIAL_TARGET + "/provisioning"
+CANDIDATE_TARGET = CREDENTIAL_TARGET + "/candidate"
+_ACCOUNT = ContextVar("bws_credential_account", default=CREDENTIAL_ACCOUNT)
+_IN_WORKER = False
+_SESSIONS = {}
+ENDPOINTS = {
+    "us": ("https://api.bitwarden.com", "https://identity.bitwarden.com"),
+    "eu": ("https://api.bitwarden.eu", "https://identity.bitwarden.eu"),
+}
+
+
+class ConnectionCheckError(Exception):
+    """A diagnostic safe to display, with no underlying SDK response."""
+
+
+@contextmanager
+def credential_scope(account):
+    if account not in {"runtime", "candidate", "provisioning"}:
+        raise ConnectionCheckError("Unknown BWS credential account.")
+    marker = _ACCOUNT.set(account)
+    try:
+        yield
+    finally:
+        _ACCOUNT.reset(marker)
+
+
+def _request(operation, config_path, **payload):
+    from .transport import worker
+    return worker.request(operation, config_path, _ACCOUNT.get(), **payload)
+
+
+def load_settings(path: Path) -> tuple[str, str]:
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        region = settings["region"]
+        project_id = str(UUID(settings["project_id"]))
+        if region not in ENDPOINTS:
+            raise ValueError
+        return region, project_id
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise ConnectionCheckError("BWS configuration must contain a valid region (us/eu) and project_id.") from None
+
+
+def _read_token(account: str = CREDENTIAL_ACCOUNT) -> str:
+    if sys.platform != "win32":
+        raise ConnectionCheckError("This setup requires Windows Credential Manager.")
+    try:
+        # Instantiate the Windows backend directly; ignore alternate configured backends.
+        from keyring.backends.Windows import WinVaultKeyring
+
+        target = {"runtime": CREDENTIAL_TARGET, "candidate": CANDIDATE_TARGET,
+                  "provisioning": PROVISIONING_TARGET}[account]
+        token = WinVaultKeyring().get_password(target, account)
+    except Exception:
+        raise ConnectionCheckError("Could not read Windows Credential Manager under this Windows account.") from None
+    if not token:
+        if account == "provisioning":
+            raise ConnectionCheckError("Temporary BWS provisioning token is missing. Follow the Google renewal steps in README.md, then run scripts/Set-BwsCredential.ps1 -Provisioning.")
+        raise ConnectionCheckError("BWS token is missing. Run scripts/Set-BwsCredential.ps1 under this Windows account.")
+    return token
+
+
+def _open_project(config_path: Path, account=None):
+    region, project_id = load_settings(config_path)
+    account = account or _ACCOUNT.get()
+    client = _SESSIONS.get((region, account))
+    if client is None:
+        client = _login(region, account)
+        _SESSIONS[(region, account)] = client
+    try:
+        project_response = client.projects().get(project_id)
+        if not project_response.success or not project_response.data:
+            raise ValueError
+        project = project_response.data
+        if str(project.id) != project_id:
+            raise ValueError
+        identifiers = client.secrets().list(str(project.organization_id))
+        if not identifiers.success or not identifiers.data:
+            raise ValueError
+        items = [item for item in identifiers.data.data
+                 if project_id in {str(value) for value in item.project_ids}]
+    except Exception:
+        raise ConnectionCheckError("BWS project check failed. Check the project ID and machine account read permission.") from None
+    return client, project_id, items
+
+
+def _login(region, account):
+    token = _read_token(account)
+    try:
+        from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
+
+        api_url, identity_url = ENDPOINTS[region]
+        client = BitwardenClient(client_settings_from_dict({
+            "apiUrl": api_url,
+            "identityUrl": identity_url,
+            "deviceType": DeviceType.SDK,
+            "userAgent": "receipt-scraper-local",
+        }))
+        # None deliberately disables persistent authentication state files.
+        login = client.auth().login_access_token(token, None)
+        if not login.success or not login.data or not login.data.authenticated:
+            raise ValueError
+    except Exception:
+        raise ConnectionCheckError("BWS authentication failed. Check token expiry, region, and network access.") from None
+    finally:
+        token = None
+    return client
+
+
+def check_connection(config_path: Path = DEFAULT_CONFIG) -> dict:
+    if not _IN_WORKER:
+        return _request("check", config_path)
+    _, project_id, items = _open_project(config_path)
+    return {"project_id": project_id, "secret_names": sorted(item.key for item in items)}
+
+
+def get_secret(name: str, config_path: Path = DEFAULT_CONFIG) -> str:
+    """Read one uniquely named nonempty string secret from the configured project."""
+    if not _IN_WORKER:
+        return _request("get", config_path, name=name)
+    client, project_id, items = _open_project(config_path)
+    matches = [item for item in items if item.key == name]
+    if len(matches) != 1:
+        raise ConnectionCheckError("Expected exactly one matching secret in the configured BWS project.")
+    identifier = matches[0]
+    try:
+        response = client.secrets().get(str(identifier.id))
+        if not response.success or not response.data:
+            raise ValueError
+        secret = response.data
+        if (str(secret.id) != str(identifier.id) or secret.key != name
+                or str(secret.organization_id) != str(identifier.organization_id)
+                or str(secret.project_id) != project_id):
+            raise ValueError
+        value = secret.value
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError
+        return value
+    except Exception:
+        raise ConnectionCheckError("Could not read a valid secret from the configured BWS project.") from None
+
+
+def get_json_secret(name: str, config_path: Path = DEFAULT_CONFIG) -> dict:
+    """Read and decode a JSON object without exposing its value in errors."""
+    raw = get_secret(name, config_path)
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError
+        return value
+    except (ValueError, TypeError):
+        raise ConnectionCheckError("Could not read a valid JSON secret from the configured BWS project.") from None
+
+
+def prepare_json_secret_update(name: str, config_path: Path):
+    """Authenticate a temporary writer before consent; return a verified update action."""
+    if not _IN_WORKER:
+        with credential_scope("provisioning"):
+            handle = _request("prepare-update", config_path, name=name)
+
+        def save_remote(value):
+            with credential_scope("provisioning"):
+                _request("save-update", config_path, handle=handle, value=value)
+
+        return save_remote
+    client, project_id, items = _open_project(config_path, account="provisioning")
+    matches = [item for item in items if item.key == name]
+    if len(matches) != 1:
+        raise ConnectionCheckError("Expected exactly one authorization secret in the BWS Google auth project.")
+    identifier = matches[0]
+    try:
+        existing = client.secrets().get(str(identifier.id))
+        if (not existing.success or not existing.data
+                or str(existing.data.id) != str(identifier.id)
+                or existing.data.key != name
+                or str(existing.data.organization_id) != str(identifier.organization_id)
+                or str(existing.data.project_id) != project_id):
+            raise ValueError
+        note = existing.data.note
+    except Exception:
+        raise ConnectionCheckError("Could not prepare the BWS Google authorization update.") from None
+
+    def save(value: dict) -> None:
+        try:
+            response = client.secrets().update(
+                str(identifier.organization_id), str(identifier.id), name,
+                json.dumps(value), note, [UUID(project_id)],
+            )
+            if not response.success:
+                raise ValueError
+            verified = client.secrets().get(str(identifier.id))
+            if (not verified.success or not verified.data
+                    or str(verified.data.id) != str(identifier.id)
+                    or verified.data.key != name
+                    or str(verified.data.organization_id) != str(identifier.organization_id)
+                    or str(verified.data.project_id) != project_id
+                    or json.loads(verified.data.value) != value):
+                raise ValueError
+        except Exception:
+            raise ConnectionCheckError("BWS Google authorization could not be saved and verified. Check the temporary account's write permission and retry explicit authorization.") from None
+
+    return save
+
+
+def remove_provisioning_token() -> None:
+    """Remove only this project's temporary local writer credential."""
+    try:
+        from keyring.backends.Windows import WinVaultKeyring
+        WinVaultKeyring().delete_password(PROVISIONING_TARGET, "provisioning")
+    except Exception:
+        raise ConnectionCheckError("Google authorization was saved, but the temporary local BWS credential could not be removed. Remove its provisioning entry in Windows Credential Manager and revoke it in BWS.") from None

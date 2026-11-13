@@ -1,0 +1,405 @@
+"""
+Receipt Scraper — main entry point.
+Port of Main.gs: processReceipts() workflow.
+
+Usage:
+  python -m src.main process [--config PATH] [--dry-run] [--limit N] [--verbose]
+  python -m src.main test-gmail [--config PATH]
+  python -m src.main validate-config [--config PATH]
+"""
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import os
+import sys
+
+import click
+
+from config.loader import load_config
+from config.config_schema import AppConfig
+from src.gmail.client import GmailClient
+from src.secrets.connection import ConnectionCheckError
+from google.auth.exceptions import RefreshError
+from src.gmail.processor import EmailProcessor, EmailMessage
+from src.extractors.attachment import extract_attachments
+from src.storage.drive import DriveStorage
+from src.errors.handler import ErrorHandler
+from src.receipts import prepare_receipt
+from src.vendors.discovery import VendorLearner, discovery_hosts
+from src.vendors.registry import VendorRegistry
+from src.vendors.service import DiscoveryRequired, ReceiptResolver
+
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+@click.group()
+def cli() -> None:
+    """Receipt Scraper — download Gmail receipts to Google Drive."""
+    # A redirected Windows console may use a legacy encoding that cannot print
+    # Hebrew subjects or filenames. Keep processing even in that environment.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
+@cli.command()
+@click.option("--config", "-c", default="config/config.yaml", show_default=True,
+              help="Path to config.yaml")
+@click.option("--dry-run", is_flag=True,
+              help="Show what would be processed without saving anything")
+@click.option("--limit", type=int, default=None,
+              help="Maximum matching messages to process")
+@click.option("--verbose", "-v", is_flag=True,
+              help="Set log level to DEBUG")
+@click.option("--discovery/--no-discovery", default=True, show_default=True,
+              help="Ask before learning or repairing a vendor; never auto-approve discovery")
+def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discovery: bool) -> None:
+    """Process receipt emails and save PDFs to Google Drive."""
+    cfg = _load_and_log(config, verbose)
+    if limit is not None and limit < 1:
+        raise click.BadParameter("must be positive", param_hint="--limit")
+    if limit:
+        cfg.email.max_threads_per_run = limit
+
+    if dry_run:
+        click.echo("DRY RUN — no files will be saved and no labels will be applied.")
+
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate()
+    except RefreshError:
+        click.echo("Google authorization could not be refreshed. Run: python -m src.main authorize-google", err=True)
+        sys.exit(1)
+    except (FileNotFoundError, ConnectionCheckError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    storage = DriveStorage(client, cfg)
+    if not dry_run and not storage.validate():
+        click.echo("Error: Cannot access the configured Google Drive folder.", err=True)
+        sys.exit(1)
+
+    error_handler = ErrorHandler(cfg)
+    processor = EmailProcessor(client, cfg)
+    resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_prompt_vendor_identity)
+
+    critical_error: Exception | None = None
+    try:
+        _run(processor, storage, error_handler, cfg, dry_run, resolver)
+    except DiscoveryRequired as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(2)
+    except Exception as exc:
+        critical_error = exc
+        logging.getLogger(__name__).critical("Critical error", exc_info=True)
+    finally:
+        click.echo(error_handler.summary())
+        if not dry_run and (error_handler.failed > 0 or critical_error):
+            error_handler.send_notification(critical_error)
+
+    sys.exit(1 if critical_error or error_handler.failed else 0)
+
+
+@cli.command("validate-config")
+@click.option("--config", "-c", default="config/config.yaml", show_default=True)
+def validate_config(config: str) -> None:
+    """Validate the configuration file."""
+    try:
+        cfg = load_config(config)
+        registry = VendorRegistry(cfg.vendors.directory)
+        click.echo(f"Configuration valid: {config}")
+        click.echo(f"  Drive folder   : {cfg.drive.base_folder_id}")
+        click.echo(f"  Max threads    : {cfg.email.max_threads_per_run}")
+        click.echo(f"  Labels         : {len(cfg.email.labels)} configured")
+        click.echo(f"  Included labels: {len(cfg.email.include_labels)} configured")
+        click.echo(f"  Senders        : {len(cfg.email.senders)} configured")
+        click.echo(f"  Excluded senders: {len(cfg.email.exclude_senders)} configured")
+        click.echo(f"  Keywords       : {len(cfg.email.subject_keywords)} configured")
+        click.echo(f"  Auto-detection : {cfg.auto_detection.enabled} "
+                   f"({len(cfg.auto_detection.rules)} rule(s))")
+        click.echo(f"  Vendor flows   : {len(registry.vendors)} in {cfg.vendors.directory}")
+    except Exception as exc:
+        click.echo(f"Invalid configuration: {exc}", err=True)
+        sys.exit(1)
+
+
+@cli.command("authorize-google")
+@click.option("--config", "-c", default="config/config.yaml", show_default=True)
+def authorize_google(config: str) -> None:
+    """Renew Google consent using the client configuration stored in BWS."""
+    cfg = _load_and_log(config, False)
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate(reauthorize=True)
+    except ConnectionCheckError as exc:
+        raise click.ClickException(str(exc)) from None
+    except Exception:
+        raise click.ClickException("Google authorization failed; retry authorization.") from None
+    click.echo("Google authorization saved and verified in BWS. Temporary local provisioning credential removed.")
+    click.echo("Revoke the temporary provisioning token in Bitwarden. No inbox reads or Drive operations performed.")
+
+
+@cli.command("test-gmail")
+@click.option("--config", "-c", default="config/config.yaml", show_default=True)
+@click.option("--verbose", "-v", is_flag=True)
+def test_gmail(config: str, verbose: bool) -> None:
+    """Test Gmail and Drive authentication."""
+    cfg = _load_and_log(config, verbose)
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate()
+    except RefreshError:
+        click.echo("Google authorization could not be refreshed. Run: python -m src.main authorize-google", err=True)
+        sys.exit(1)
+    except (FileNotFoundError, ConnectionCheckError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    # Quick Gmail check
+    try:
+        result = client.gmail.users().getProfile(userId="me").execute()
+        click.echo(f"Gmail OK — authenticated as: {result.get('emailAddress')}")
+    except Exception as exc:
+        click.echo(f"Gmail error: {exc}", err=True)
+        sys.exit(1)
+
+    # Quick Drive check
+    storage = DriveStorage(client, cfg)
+    if storage.validate():
+        click.echo(f"Drive OK — base folder accessible: {cfg.drive.base_folder_id}")
+    else:
+        click.echo("Drive error — cannot access base folder", err=True)
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Core workflow
+# ---------------------------------------------------------------------------
+
+def _approve_discovery(message, vendor, hosts) -> bool:
+    kind = f"repair vendor '{vendor.id}'" if vendor else "learn a new vendor"
+    click.echo(f"\nMessage {message.id}: {message.get_subject()} ({message.get_from()})")
+    click.echo(f"Discovery will {kind}, send this email body and browser observations to Codex using your ChatGPT login, "
+               "and use a browser to inspect receipt links.")
+    click.echo("Approved network hosts: " + ", ".join(hosts))
+    click.echo("A config is saved only after a fresh replay downloads a valid PDF.")
+    if not sys.stdin.isatty():
+        click.echo("Discovery requires an interactive terminal; rerun interactively or use learn-vendor --approve.")
+        return False
+    return click.confirm("Approve discovery for this message?", default=False)
+
+
+def _prompt_vendor_identity(message):
+    if not sys.stdin.isatty():
+        raise DiscoveryRequired("A vendor ID and display name are required; use learn-vendor with --vendor-id and --vendor-name")
+    name = click.prompt("Vendor display name (the receipt issuer)")
+    identifier = click.prompt("Vendor ID (lowercase ASCII letters, numbers, hyphens or dots)")
+    pattern = click.prompt("Subject regex to distinguish a shared sender (optional)", default="", show_default=False)
+    return {"vendor_id": identifier, "vendor_name": name, "subject_pattern": pattern or None}
+
+
+@cli.command("learn-vendor")
+@click.option("--config", "-c", default="config/config.yaml", show_default=True)
+@click.option("--message-id", required=True, help="Gmail message ID containing a receipt link")
+@click.option("--vendor-id", default=None, help="Existing vendor ID to repair, or a new unique ID")
+@click.option("--vendor-name", default=None, help="Display name of the receipt issuer for a new vendor")
+@click.option("--subject-pattern", default=None, help="Optional subject regex to distinguish a shared sender")
+@click.option("--approve", is_flag=True, help="Explicitly approve sending this message/page data to AI and browsing its links")
+@click.option("--verbose", "-v", is_flag=True)
+def learn_vendor(config, message_id, vendor_id, vendor_name, subject_pattern, approve, verbose):
+    """Learn or repair one vendor without saving to Drive or labeling mail."""
+    cfg = _load_and_log(config, verbose)
+    registry = VendorRegistry(cfg.vendors.directory)
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate()
+    except ConnectionCheckError as exc:
+        raise click.ClickException(str(exc)) from None
+    except RefreshError:
+        raise click.ClickException("Google authorization could not be refreshed. Run: python -m src.main authorize-google") from None
+    raw = client.gmail.users().messages().get(userId="me", id=message_id, format="full").execute()
+    message = EmailMessage(raw)
+    matched = registry.match(message)
+    vendor = registry.vendors.get(vendor_id) if vendor_id else matched
+    if matched and vendor_id and matched.id != vendor_id:
+        raise click.ClickException(f"Message already matches {matched.id}; use that vendor ID to repair it")
+    hosts = discovery_hosts(message, vendor)
+    if not approve and not _approve_discovery(message, vendor, hosts):
+        raise click.ClickException("Discovery declined; no config changed")
+    if not vendor and (not vendor_id or not vendor_name):
+        identity = _prompt_vendor_identity(message)
+        vendor_id = vendor_id or identity["vendor_id"]
+        vendor_name = vendor_name or identity["vendor_name"]
+        subject_pattern = subject_pattern or identity["subject_pattern"]
+    try:
+        _, _, path = VendorLearner(cfg, registry).learn(message, vendor, hosts, vendor_id, vendor_name, subject_pattern)
+    except Exception as exc:
+        raise click.ClickException(f"Discovery failed; vendor config was not changed: {exc}") from exc
+    click.echo(f"Verified vendor config saved: {path}")
+
+
+def _run(
+    processor: EmailProcessor,
+    storage: DriveStorage,
+    error_handler: ErrorHandler,
+    cfg: AppConfig,
+    dry_run: bool,
+    resolver: ReceiptResolver | None = None,
+) -> None:
+    logger = logging.getLogger(__name__)
+    resolver = resolver or ReceiptResolver(cfg, _approve_discovery, vendor_identity=_prompt_vendor_identity)
+    threads = processor.get_receipt_threads()
+    logger.info("Processing %d thread(s)", len(threads))
+
+    if not threads:
+        click.echo("No emails found matching the configured criteria.")
+        return
+
+    for idx, thread in enumerate(threads, 1):
+        thread_id = thread["thread_id"]
+        messages: list[EmailMessage] = thread["messages"]
+        logger.info("--- Thread %d/%d (id=%s) ---", idx, len(threads), thread_id)
+
+        try:
+            for message in messages:
+                subject = message.get_subject()
+                sender = message.get_from()
+                logger.info('Message: "%s" from %s', subject, sender)
+                if dry_run:
+                    click.echo(f"  [match] {subject} — {sender} (matched Gmail search)")
+                message_saved = False
+                message_complete = True
+
+                try:
+                    # 1. Try standard attachments first
+                    attachments = extract_attachments(message, processor, cfg)
+
+                    # 2. Fall back to custom extraction
+                    if not attachments:
+                        logger.info("No attachments — attempting custom extraction")
+                        attachments = resolver.resolve(message, dry_run=dry_run)
+
+                    if not attachments:
+                        message_complete = False
+                        logger.info("Nothing extracted, skipping message")
+                        error_handler.record_skipped("No attachments or custom extraction result")
+                        continue
+
+                    # Reload after discovery so learned metadata also applies to attachments.
+                    vendor = VendorRegistry(cfg.vendors.directory).match(message) if cfg.vendors.enabled else None
+                    for attachment_index, attachment in enumerate(attachments):
+                        try:
+                            receipt = prepare_receipt(attachment, message, cfg, vendor, attachment_index)
+                            logger.info("Receipt: %s/%s/%s (date from %s)", receipt.date.year,
+                                        receipt.vendor_name, receipt.filename, receipt.date_source)
+
+                            if dry_run:
+                                click.echo(f"  [dry-run] Would save: {receipt.date.year}/{receipt.vendor_name}/{receipt.filename} "
+                                           f"(date from {receipt.date_source}; collision suffix may be added)")
+                                error_handler.record_success()
+                                message_saved = True
+                                continue
+
+                            final_filename = storage.save_receipt(receipt)
+
+                            if not final_filename:
+                                logger.info("Skipping duplicate source or content: %s", receipt.filename)
+                                error_handler.record_skipped("Duplicate file")
+                                message_saved = True
+                                continue
+
+                            error_handler.record_success()
+                            message_saved = True
+
+                        except Exception as exc:
+                            message_complete = False
+                            error_handler.record_failure(
+                                f"Saving attachment '{attachment.get('name')}'", exc
+                            )
+                            if error_handler.should_stop():
+                                raise RuntimeError("Circuit breaker: too many consecutive errors")
+
+                except DiscoveryRequired:
+                    raise
+                except Exception as exc:
+                    message_complete = False
+                    error_handler.record_failure(f'Message "{subject}"', exc)
+                    if not cfg.errors.skip_failed_emails:
+                        raise
+                    if error_handler.should_stop():
+                        raise RuntimeError("Circuit breaker: too many consecutive errors")
+
+                if message_saved and message_complete and not dry_run:
+                    processor.mark_message_as_processed(message.id)
+
+
+        except RuntimeError:
+            raise  # re-raise circuit breaker
+        except Exception as exc:
+            error_handler.record_failure(f"Thread {thread_id}", exc)
+            if not cfg.errors.skip_failed_emails:
+                raise
+            if error_handler.should_stop():
+                raise RuntimeError("Circuit breaker: too many consecutive errors")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _load_and_log(config_path: str, verbose: bool) -> AppConfig:
+    try:
+        cfg = load_config(config_path)
+        if cfg.vendors.enabled:
+            VendorRegistry(cfg.vendors.directory)
+    except Exception as exc:
+        click.echo(f"Failed to load config: {exc}", err=True)
+        sys.exit(1)
+
+    _setup_logging(cfg, verbose)
+    from src.secrets.rotation import rotation_notice
+    notice = rotation_notice()
+    if notice:
+        logging.getLogger(__name__).warning(notice)
+    return cfg
+
+
+def _setup_logging(cfg: AppConfig, verbose: bool) -> None:
+    level_name = "DEBUG" if verbose else cfg.logging.level.upper()
+    level = getattr(logging, level_name, logging.INFO)
+
+    fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    handlers: list[logging.Handler] = []
+
+    if cfg.logging.console:
+        handlers.append(logging.StreamHandler())
+
+    if cfg.logging.file.enabled:
+        log_path = cfg.logging.file.path
+        os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
+        handlers.append(
+            logging.handlers.RotatingFileHandler(
+                log_path,
+                maxBytes=cfg.logging.file.max_bytes,
+                backupCount=cfg.logging.file.backup_count,
+                encoding="utf-8",
+            )
+        )
+
+    logging.basicConfig(level=level, format=fmt, handlers=handlers)
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    cli()

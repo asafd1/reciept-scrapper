@@ -1,0 +1,30 @@
+# Gmail API
+google-auth>=2.28.0
+google-auth-oauthlib>=1.2.0
+google-auth-httplib2>=0.2.0
+google-api-python-client>=2.116.0
+
+# Email parsing
+beautifulsoup4>=4.12.3
+lxml>=5.1.0
+
+# HTTP requests (custom extraction)
+requests>=2.31.0
+playwright>=1.49.0,<2
+pypdf>=6.0.0,<8
+
+# Configuration
+pyyaml>=6.0.1
+pydantic>=2.6.1
+pydantic-settings>=2.1.0
+
+# Logging
+colorlog>=6.8.2
+
+# CLI
+click>=8.1.7
+python-dateutil>=2.8.2
+
+# Local Bitwarden Secrets Manager integration (tested on Windows)
+bitwarden-sdk==2.1.0
+keyring==25.7.0

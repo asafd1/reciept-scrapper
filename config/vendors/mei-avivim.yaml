@@ -1,0 +1,38 @@
+version: 1
+id: mei-avivim
+name: מי אביבים
+display_name: מי אביבים
+metadata:
+  source: pdf
+  issue_date_format: '%d/%m/%Y'
+match:
+  senders:
+  - noreply@meiavivim.co.il
+allowed_hosts:
+- files.webversion.net
+- mei-avivim.digitalnow.co.il
+- meiavivim.co.il
+- webversion.net
+steps:
+- action: extract
+  source: body
+  pattern: href=["'](https://webversion\.net/[^"'<>\s]+/show\.aspx\?lstr=[A-Za-z0-9+/=]+)["']
+  group: 1
+  decode_base64: false
+  target: receipt_url
+  headers: {}
+- action: navigate
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  value: '{receipt_url}'
+  headers: {}
+- action: download
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  selector: text=להורדת חשבונית
+  headers: {}
+timeout: 30

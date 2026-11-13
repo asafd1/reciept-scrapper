@@ -1,0 +1,124 @@
+# Receipt Scraper Configuration
+# Copy to config.yaml and fill in your local settings.
+
+# Gmail OAuth2 authentication
+gmail:
+  credentials_secret: GOOGLE_OAUTH_CLIENT_JSON  # JSON secret in the BWS project
+  bws_config_file: bws.json                    # Relative to this config file
+  token_secret: GOOGLE_OAUTH_AUTHORIZED_USER_JSON
+  token_bws_config_file: bws-google-auth.json  # Separate project; runtime read-only
+
+# Email filtering and processing
+email:
+  # Gmail labels to filter (OR logic - matches any of these)
+  labels: []
+
+  # Also include messages with these labels, regardless of subject or exclusions.
+  include_labels: []
+
+  # Email senders to filter (OR logic - supports @domain.com partial match)
+  senders: []
+
+  # Exclude noisy sender domains from the general search; labeled mail is retained.
+  exclude_senders:
+    - "quora.com"
+    - "reddit.com"
+    - "linkedin.com"
+
+  # Subject keywords (OR logic)
+  subject_keywords:
+    - "חשבון"
+    - "חשבונית"
+    - "קבלה"
+    - "תשלום"
+    - "invoice"
+    - "receipt"
+    - "order confirmation"
+    - "תלוש"
+
+  # Maximum matching messages to process per run
+  max_threads_per_run: 50
+
+  # Mark processed emails with a Gmail label to avoid reprocessing
+  mark_as_processed: true
+  processed_label: "receipts/processed"
+
+  # Time range filtering
+  time_range:
+    enabled: true
+    days_back: 120
+    # Optional: explicit date range (overrides days_back, format: YYYY/MM/DD)
+    start_date: null
+    end_date: null
+
+# Google Drive storage
+drive:
+  # Base folder ID where receipts will be saved
+  # Find it in the URL when you open the folder: drive.google.com/drive/folders/<ID>
+  base_folder_id: "YOUR_GOOGLE_DRIVE_FOLDER_ID"
+
+  # Create year-based subfolders (e.g., 2026/, 2027/)
+  create_year_folders: true
+
+  # Allowed attachment MIME types
+  allowed_file_types:
+    - "application/pdf"
+
+  # Maximum file size in MB
+  max_file_size_mb: 25
+
+# Filename generation
+naming:
+  # Template placeholders: {VENDOR} {YYYY} {MM} {DD}
+  template: "{VENDOR}_{YYYY}_{MM}.pdf"
+  max_length: 160
+  # Extract domain from sender (true = "iec.co.il", false = "full@iec.co.il")
+  sender_domain: true
+  sanitize_pattern: '[^\w\-_. ]'
+
+# Error handling
+errors:
+  send_notifications: false
+  notification_email: ""  # Set your recipient before enabling notifications.
+  resend:
+    from_email: ""  # Set a sender on your Resend-verified domain.
+    api_key_secret: RESEND_API_KEY  # Plain API key stored in BWS, never in YAML.
+    bws_config_file: bws.json
+    timeout: 30
+  skip_failed_emails: true
+  max_consecutive_errors: 10
+
+# Processing behaviour
+processing:
+  duplicate_check: true
+  # Duplicate source/hash is skipped. Different documents sharing a name get a suffix.
+
+# Per-vendor recipes (directory is relative to this file).
+vendors:
+  enabled: true
+  directory: vendors
+
+# Discovery always requires approval during process.
+discovery:
+  enabled: true
+  model: ''  # Optional Codex model override; blank uses the CLI default.
+  codex_command: codex
+  codex_timeout: 180
+  max_steps: 15
+  timeout: 30
+  headless: true
+
+# Kept for compatibility with older inline rules.
+auto_detection:
+  enabled: true
+  rules: []
+
+# Logging
+logging:
+  level: "INFO"
+  console: true
+  file:
+    enabled: true
+    path: "logs/receipt_scraper.log"
+    max_bytes: 10485760   # 10 MB
+    backup_count: 5

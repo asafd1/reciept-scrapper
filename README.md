@@ -1,0 +1,470 @@
+# Receipt scraper
+
+Download receipts from Gmail to Google Drive using reusable vendor recipes.
+Normal processing uses attachments and deterministic scripts. When extraction
+fails, the CLI pauses for approval to use AI and Playwright to learn or repair a
+vendor recipe, verifies it in a fresh session, saves it, and resumes the current
+message.
+
+## Setup (PowerShell)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+$env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\.playwright"
+python -m playwright install chromium
+```
+
+Set `PLAYWRIGHT_BROWSERS_PATH` in each new terminal when using this workspace-local
+browser installation. Alternatively omit it both during install and at runtime to
+use Playwright's default browser cache.
+
+For a new checkout, copy the example files once:
+
+```powershell
+Copy-Item config/config.example.yaml config/config.yaml
+Copy-Item config/bws.example.json config/bws.json
+Copy-Item config/bws-google-auth.example.json config/bws-google-auth.json
+```
+
+Fill in your Drive folder ID and BWS project IDs, and optionally enable error
+notifications with your recipient and verified sender addresses. These runtime
+configuration files are ignored by Git. Keep the example files sanitized when
+updating configuration defaults.
+
+Configure receipt search filters and the destination Drive folder in
+`config/config.yaml`. Google OAuth client configuration is read from the
+`GOOGLE_OAUTH_CLIENT_JSON` secret in the BWS project configured in `config/bws.json`.
+Its value is the complete Google client JSON document. The app requires the BWS
+token in Windows Credential Manager and does not fall back to `credentials.json`.
+Google user authorization is read from `GOOGLE_OAUTH_AUTHORIZED_USER_JSON` in
+the separate project configured in `config/bws-google-auth.json`. The runtime
+machine account needs **Can read** access to both projects. Normal runs refresh
+short-lived access tokens only in memory and never create local token JSON files
+or write secrets to BWS.
+
+Discovery uses Codex CLI signed in with your existing ChatGPT subscription.
+Install a current Codex CLI if needed, then sign in once:
+
+```powershell
+codex login
+codex login status  # Must report: Logged in using ChatGPT
+python -m src.main validate-config
+python -m src.main process --limit 20
+```
+
+No OpenAI API key is required. Discovery requires a ChatGPT login and does not
+fall back to API-key billing. Codex subscription usage limits apply. Leave
+`discovery.model` blank to use the Codex CLI default, or specify an available
+Codex model. `discovery.codex_command` can be a full executable path if `codex`
+is not on PATH. `discovery.codex_timeout` (default 180 seconds) limits each
+planning call; `discovery.timeout` limits browser/receipt requests separately.
+Known vendor scripts do not invoke Codex or need a Codex login.
+Explicit Google reauthorization opens a visible consent window; normal processing
+requires existing BWS authorization. Receipt discovery uses headless Chromium by
+default.
+
+## Commands and approval
+
+### Local Bitwarden token setup
+
+The first BWS migration step stores the machine-account access token in Windows
+Credential Manager for the current Windows user. Run in an interactive PowerShell
+terminal from this project folder:
+
+```powershell
+.\scripts\Set-BwsCredential.ps1
+```
+
+Paste the token only into the hidden prompt, then clear it from your clipboard.
+The script creates or replaces the generic credential `receipt-scraper/bws/local`
+with account name `runtime`. It uses the native Windows credential API and does
+not require Python or store the token in a file or environment variable.
+
+Check that the local entry exists without displaying its value:
+
+```powershell
+.\scripts\Set-BwsCredential.ps1 -Check
+```
+
+The non-secret server region and project ID are configured in `config/bws.json`.
+After installing requirements, check BWS authentication and project read access:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.secrets check
+```
+
+This check lists secret names only, has a 30-second timeout, and creates no
+persistent BWS authentication cache. It uses the Windows Credential Manager entry
+directly; no `BWS_ACCESS_TOKEN` environment variable is needed. Use the same
+Windows account that saved the token. If PowerShell blocks the setup script,
+run it in a one-off process without changing the persistent execution policy:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-BwsCredential.ps1
+```
+
+### Rotating the runtime BWS token
+
+Rotation uses a new token created in the Bitwarden UI for the existing read-only
+runtime machine account. A practical schedule for this local app is a 90-day
+expiration with replacement after 75 days. These are project recommendations.
+A token set to Never can also be replaced through the same command, which records
+a 90-day rotation date.
+
+1. Open the runtime machine account's **Access tokens** tab and create a new token.
+   Give it a recognizable name and choose its expiration. Keep the previous token
+   active while verifying the replacement.
+2. In an interactive PowerShell terminal, run the following command and paste the
+   new token into its hidden prompt:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m src.secrets rotate-token
+   ```
+
+   Enter the expiration date selected in Bitwarden, or leave the date blank for
+   Never. The entered date records a local reminder schedule. The Bitwarden UI
+   controls the token's actual expiration.
+3. Wait for **Replacement verified and active in Windows Credential Manager**.
+   Then revoke the previous token in Bitwarden and restart running app processes.
+
+The command stages the candidate in a separate Windows Credential Manager entry,
+checks access to both Google secrets and the enabled notification key, promotes
+the candidate, and verifies it again in a fresh process. Failure or cancellation
+during promotion restores the previous local token. The candidate entry is
+removed after the attempt. Server-side creation and revocation remain manual.
+
+Dates are saved in the ignored `config/bws-token-status.json` file. It contains
+verification and schedule dates. Token values stay in Windows Credential Manager
+and process memory. Check the schedule at any time:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.secrets token-status
+```
+
+Normal app startup logs a warning once the recorded rotation date is due. For a
+90-day token, the default rotation date provides a 15-day renewal window. BWS
+SDK sessions are reused in memory during a run. Each SDK request has a hard
+30-second timeout through an isolated worker process, and a timed-out worker is
+terminated. SDK sessions are discarded when the app exits.
+
+Bitwarden states that existing authenticated sessions may continue for up to an
+hour after token revocation. Restarting app processes drops their in-memory
+sessions. [Bitwarden access token documentation](https://bitwarden.com/help/access-tokens/)
+
+Validate Google client configuration without displaying it or contacting Google:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.secrets check-google-client
+```
+
+Validate Google user authorization without displaying it or contacting Google:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.secrets check-google-token
+```
+
+Google authentication loads both secrets from BWS on each run. Missing secrets,
+revoked Google authorization, or a replaced durable refresh token stop processing
+without silently using local files or opening browser consent.
+
+### Renewing Google authorization
+
+Normal execution needs no write credential. When consent must be renewed:
+
+1. In Bitwarden, create a temporary machine account with **Can read, write** access
+   to `receipt-scraper-local-google-auth` only. Leave the runtime account read-only.
+2. Generate a short-lived access token for that temporary account. Save it through
+   the hidden prompt of the following command; do not pass its value as an argument:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-BwsCredential.ps1 -Provisioning
+   ```
+
+   This uses a separate Credential Manager target,
+   `receipt-scraper/bws/local/provisioning`, with account name `provisioning`.
+3. Run explicit authorization and complete the Google browser window:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m src.main authorize-google
+   ```
+
+4. After success, revoke the temporary token in the Bitwarden UI and remove the
+   temporary machine account if it is no longer needed.
+
+The command authenticates the writer before opening consent, updates only the
+existing authorization secret, reads it back to verify the saved value, then
+removes the local provisioning credential. It omits `client_secret` from the
+authorization JSON; that value remains in the client-configuration secret.
+It performs no inbox reads or Drive operations. If saving fails, it reports
+failure and retains the temporary credential for retry; revoke it after finishing
+or abandoning the operation. No plaintext recovery file is written.
+
+`config/token.json` was retired after comparison with BWS and a successful live
+Google refresh. The user confirmed `config/token_.json` was an obsolete backup
+and removed it. No Google credential or token JSON files remain in `config/`.
+See [the migration plan](docs/BWS_MIGRATION_PLAN.md) for the remaining work.
+
+### Error notifications through Resend
+
+Error notifications use the [Resend email API](https://resend.com/docs/api-reference/emails/send-email).
+Store the plain API key as a BWS secret named `RESEND_API_KEY` in the configured
+project, accessible to the existing read-only machine account. The key is fetched
+only when sending a notification; no environment-variable or plaintext-key
+fallback is used. SMTP credentials are no longer consumed.
+
+Set these non-secret values in `config/config.yaml`:
+
+```yaml
+errors:
+  send_notifications: true
+  notification_email: 'you@example.com'
+  resend:
+    from_email: 'Receipts <alerts@your-verified-domain.com>'
+    api_key_secret: RESEND_API_KEY
+    bws_config_file: bws.json
+    timeout: 30
+```
+
+Use a sender domain verified in your Resend account. `from_email` is intentionally
+blank until configured. The BWS config path is relative to the application YAML.
+Missing configuration or credentials and failed API requests produce a warning
+without replacing the original processing failure. Success means Resend accepted
+the email, not confirmed delivery. Sending is not automatically retried after an
+uncertain response. Dry runs do not send notifications. Configuration validation
+and automated notification tests do not contact Resend or read live API keys.
+
+### Processing commands
+
+The general Gmail search uses the configured subject keywords, optional sender
+and label filters, and excluded sender domains. `email.include_labels` adds a
+separate OR branch: messages with those labels are included regardless of subject,
+sender filters, or sender exclusions. The configured date range and processed
+label apply to both branches. Exclusions are sender searches, not general text
+keywords, so a receipt mentioning Reddit or LinkedIn is not excluded solely for
+mentioning them. Matching messages still need a PDF attachment or vendor flow.
+
+```powershell
+python -m src.main process                     # Prompt on unknown/broken vendor
+python -m src.main process --no-discovery      # Stop on unknown/broken vendor
+python -m src.main process --dry-run           # Extract/report; no uploads, labels, or learning
+python -m src.main learn-vendor --message-id <gmail-message-id>
+python -m src.main learn-vendor --message-id <gmail-message-id> --vendor-id example-vendor --vendor-name "Example Vendor"
+```
+
+Approval names the message, explains that its body and browser observations will
+be sent to Codex using your ChatGPT login, and lists the network hosts in scope.
+Declining stops the run.
+Approval applies only to that discovery session; further failures prompt again.
+Discovery writes step actions, outcomes, approved and blocked host names, replay
+results, and categorized failure reasons to the configured scraper log. It does
+not write email bodies, page content, full URLs, selectors, or planner output.
+In a noninteractive process, discovery stops with exit code 2. To explicitly
+authorize a single noninteractive discovery, use `learn-vendor ... --approve`.
+There is no blanket auto-approval flag on `process`.
+
+`learn-vendor` creates or repairs a recipe without uploading receipts or labeling
+mail. For a new vendor, provide its unique issuer-based `--vendor-id` and
+`--vendor-name` (or enter them interactively). For shared senders, provide
+`--subject-pattern` to distinguish this issuer. Existing matching recipes are
+repaired in place, preserving their identity and display name.
+
+Processing first tries allowed attachments, then a matching vendor flow, then
+legacy inline auto-detection rules if no vendor matched. Unknown or broken flows
+enter discovery. Upload/storage failures use the existing error handling rather
+than triggering vendor learning. Gmail searches individual messages, and only a
+successfully processed message receives the processed label; duplicates count as
+completed. Unresolved messages remain eligible on the next run. The run limit
+applies to matching messages. Dry-run still reads Gmail and downloads known
+receipts for inspection; it does not run discovery.
+
+## Drive organization and receipt names
+
+The configured `drive.base_folder_id` points to the `חשבוניות` root. New downloads
+are organized as:
+
+```text
+חשבוניות/
+  2026/
+    ארנונה תל אביב/
+      ארנונה תל אביב_2026_11.pdf
+```
+
+All extraction paths use the same naming and storage rules. Vendor YAML supports
+`display_name` for the folder/filename name and `match.senders` aliases for
+different addresses belonging to one vendor. Without a matching vendor, attachment
+receipts use the sender's domain. Hebrew names are preserved, and path separators
+are removed. The default naming template is `{VENDOR}_{YYYY}_{MM}.pdf`.
+
+For a vendor that sends PDF attachments, a config can contain only identification
+and naming settings; it does not need a browser or download flow. For example:
+
+```yaml
+version: 1
+id: lobby99
+name: Lobby 99
+display_name: לובי 99
+match:
+  senders:
+    - outgoing@out.cardcom.co.il
+  subject_pattern: לובי 99
+```
+
+Use a subject or body pattern when a sending address is shared by several
+organizations. If a matching message has no attachment or usable inline rule,
+the normal approval-based discovery process can add a flow to this config.
+Changes apply to future processing; existing Drive files are not moved.
+
+The receipt's issue date determines both folder year and filename month. The app
+uses extractor metadata, then vendor metadata rules, then explicitly labelled
+issue dates in the first five PDF pages. It does not use a due date, billing period,
+or PDF creation timestamp. Unreadable/scanned PDFs or documents with no recognizable
+issue date fall back to the email date; dry-run output reports the chosen source.
+There is no OCR or AI call for document dates. If neither date is available, the
+file is reported as a failure instead of being filed under today's date.
+
+Vendor-specific metadata examples:
+
+```yaml
+display_name: ארנונה תל אביב
+document_type: bill  # Optional: bill, invoice, receipt, or other.
+metadata:
+  source: pdf  # Or body for email HTML/text.
+  issue_date_pattern: 'Issue date:\s*(\d{2}/\d{2}/\d{4})'
+  issue_date_format: '%d/%m/%Y'
+  document_number_pattern: 'Document number:\s*([A-Za-z0-9-]+)'
+```
+
+Flows can also extract variables named `issue_date` and `document_number`.
+Issue dates should use ISO `YYYY-MM-DD` (common day/month/year formats are also
+accepted). For shared invoice platforms, `display_name` and `vendor_key` may use
+flow variables, e.g. `{subdomain}` and `digitalnow.{subdomain}`. This keeps different
+issuers in different folders. Repairs preserve existing organization settings.
+
+A filename collision never causes a different receipt to be discarded. The first
+document keeps `vendor_yyyy_mm.pdf`; later documents use a document-number suffix,
+or a short content hash when no number is available. A configured document type
+is included in the collision suffix, e.g. `vendor_2026_11_receipt_1234.pdf`.
+Further collisions receive a stable hash/counter suffix.
+
+With `processing.duplicate_check` enabled, uploaded files carry private Drive
+`appProperties` recording hashed Gmail source identity, SHA-256 content hash,
+vendor identity, configured root, and date provenance. A matching source or content
+hash under the same vendor/root skips a repeat even if its filename changed.
+Existing identical files within a vendor folder can also be recognized through
+Drive's MD5 checksum. Lookup failures stop that save rather than assuming the
+file is new. Dry-run performs no Drive writes and previews the base path; a live
+collision may add a suffix. Existing files are not moved or renamed by this change.
+
+## Vendor recipes
+
+Each vendor has its own YAML file under `config/vendors/`. The directory is
+relative to the application config file. Name files and IDs after the issuer,
+and restrict matches for shared receipt platforms to the intended vendor.
+
+Vendor files are ignored by Git by default, including newly discovered recipes.
+This keeps personal service providers, donations, and receipt-specific details
+local. To start a recipe manually, copy `config/vendors/example.yaml.example`
+to `config/vendors/<vendor-id>.yaml` and edit its identity and matching rules.
+The app loads `.yaml` and `.yml` files in that directory.
+
+To share a reusable recipe, first review its name, matching patterns, URLs,
+headers, and selectors for personal data, customer identifiers, credentials,
+and sample receipt links. Then add an explicit exception such as
+`!/config/vendors/example-vendor.yaml` below the vendor ignore rule in
+`.gitignore`. Personal vendor recipes should stay ignored.
+
+Example for a direct receipt URL:
+
+```yaml
+version: 1
+id: example
+name: Example receipts
+match:
+  senders: ['billing@example.com']
+allowed_hosts: ['receipts.example.com']
+steps:
+  - action: extract
+    source: body
+    pattern: '(https://receipts\.example\.com/invoice/[^"\s<>]+)'
+    target: receipt_url
+  - action: request
+    value: '{receipt_url}'
+timeout: 30
+```
+
+Sender entries match exact addresses or `@domain.com` suffixes with the `@`
+boundary. Sender alternatives use OR; sender, subject regex, and body regex
+conditions use AND. Ambiguous matching recipes are reported as errors.
+
+Supported actions:
+
+| Action | Configuration | Behavior |
+| --- | --- | --- |
+| `extract` | `source`, `pattern`, `group`, `target`, `decode_base64` | Extract a runtime value, optionally decoding Base64 |
+| `template` | `value`, `target` | Construct a variable using `{name}` placeholders |
+| `request` | `value`, optional `headers` | GET a PDF or JSON-wrapped PDF; use browser cookies when a browser is open |
+| `navigate` | `value` | Open a URL in headless Chromium |
+| `click` | `selector` | Click a Playwright locator; new tabs become active |
+| `wait_for` | `selector` | Wait for a visible element |
+| `download` | `selector` | Click and await a browser download |
+
+Initial variables are `body` (HTML entities decoded), `subject`, and `page_url`.
+When a browser is open, `page_url` and `page_html` read the current page URL and
+body HTML. These can supply extraction inputs for dynamically rendered links.
+`extract` defaults to source `body` and capture group 1; group 0 uses the whole
+match. A script must end with `request` or `download`. Each flow produces one PDF.
+`allowed_hosts` accepts exact hosts or `*.example.com` for subdomains, and is
+checked for requests and redirects. Nonpublic addresses and nonstandard ports
+are blocked. For legacy compatibility a vendor may specify `legacy_rule` instead
+of steps; old inline `auto_detection.rules` are also supported.
+
+Discovery invokes `codex exec` to propose one validated action at a time using
+the same interpreter as runtime. It receives page HTML and an accessibility
+snapshot after actions. Codex runs in a temporary directory with read-only
+sandboxing, shell commands and apps disabled, user configuration ignored, and
+ephemeral sessions. Receipt data is sent through stdin, and temporary structured
+responses are deleted after validation. The scraper executes all browser actions
+and saves verified recipes. The
+step budget, HTTP timeouts, PDF signature, file-size checks, approved host scope,
+and a fresh deterministic replay bound the process. Successful updates retain a
+`.yaml.bak`/`.yml.bak` of the previous recipe. Failed exploration or replay leaves
+the installed recipe unchanged. Signed receipt URLs are used at runtime; the
+learner is instructed to extract changing tokens rather than save sample URLs.
+
+Authentication, CAPTCHA, MFA, forms requiring user input, and arbitrary JavaScript
+actions are outside the learner's supported workflow. Browser sessions are
+temporary and do not import your personal browser cookies. Additional redirect,
+API, or CDN hosts may require a manually adjusted recipe and another discovery
+approval. A replay on one receipt checks reproducibility for that receipt; it
+does not prove correctness for all future messages.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -v
+$env:RUN_BROWSER_TESTS = '1'
+$env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\.playwright"
+python -m unittest discover -s tests -v
+```
+
+Browser tests use real headless Chromium with intercepted fixture pages and
+downloads. AI, Gmail, Drive, and vendor network calls are mocked; tests do not
+send mail, read the live inbox, upload files, or incur AI charges.
+
+To also verify the installed Codex CLI with one synthetic, subscription-backed
+planning call, set `RUN_CODEX_TESTS=1` before running the tests. This optional
+smoke test uses your Codex allowance and sends no inbox or vendor data.
+
+Subscription sign-in follows the official [Codex authentication documentation](https://learn.chatgpt.com/docs/auth?surface=cli).
+Structured proposals use [Codex CLI's scripted execution](https://learn.chatgpt.com/docs/developer-commands?surface=cli).
+Browser downloads use [Playwright's download events](https://playwright.dev/python/docs/downloads).
+
+## Suggested next steps
+
+Keep deterministic recipes as the normal execution path and use AI on explicit
+discovery only. Add sanitized examples from several receipt dates to each
+vendor's regression fixtures before treating a new recipe as broadly reliable.
+For larger inboxes, consider a local index backed by the receipt identities now
+stored in Drive, to reduce duplicate lookups and support coordinated parallel runs.

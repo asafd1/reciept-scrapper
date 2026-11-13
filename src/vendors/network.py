@@ -1,0 +1,66 @@
+"""Network boundaries for browser and HTTP recipes (no local/private targets)."""
+from __future__ import annotations
+
+import ipaddress
+import socket
+from urllib.parse import urljoin, urlsplit
+
+import requests
+
+
+def check_url(url: str, allowed_hosts: list[str]) -> str:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in {"http", "https"} or not host or parts.username or parts.password:
+        raise ValueError("Only HTTP(S) URLs without embedded credentials are allowed")
+    if parts.port not in {None, 80, 443}:
+        raise ValueError("Only standard HTTP(S) ports are allowed")
+    if not any(host == h.lower() or (
+        h.startswith("*.") and host.endswith(h[1:].lower()) and host != h[2:].lower()
+    ) for h in allowed_hosts):
+        raise ValueError(f"Host is outside approved vendor scope: {host}")
+    addresses = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        raise ValueError(f"Non-public network address blocked: {host}")
+    return url
+
+
+def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int, max_bytes: int) -> bytes:
+    # Redirect targets must pass the same checks as the initial URL.
+    with requests.Session() as session:
+        for _ in range(6):
+            check_url(url, allowed_hosts)
+            with session.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True) as response:
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["Location"])
+                    continue
+                response.raise_for_status()
+                chunks, size = [], 0
+                for chunk in response.iter_content(65536):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("Receipt exceeds configured size limit")
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+                return decode_pdf(data, response.headers.get("Content-Type", ""), max_bytes)
+        raise ValueError("Too many receipt redirects")
+
+
+def decode_pdf(data: bytes, content_type: str, max_bytes: int) -> bytes:
+    # Existing vendors sometimes wrap PDFs in JSON data URLs.
+    if "json" in content_type:
+        import base64
+        import json
+        payload = json.loads(data)
+        if isinstance(payload, dict):
+            for value in payload.values():
+                if isinstance(value, str) and value.startswith("data:application/pdf;base64,"):
+                    data = base64.b64decode(value.split(",", 1)[1], validate=True)
+                    break
+    return validate_pdf(data, max_bytes)
+
+
+def validate_pdf(data: bytes, max_bytes: int) -> bytes:
+    if not data or len(data) > max_bytes or not data.lstrip().startswith(b"%PDF-"):
+        raise ValueError("Downloaded content is not a PDF or exceeds the size limit")
+    return data
