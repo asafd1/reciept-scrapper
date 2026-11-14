@@ -101,7 +101,8 @@ vendors:
 # Discovery always requires approval during process.
 discovery:
   enabled: true
-  model: ''  # Optional Codex model override; blank uses the CLI default.
+  model: ''  # Blank inherits the model from Codex config.toml, then the CLI default.
+  reasoning_effort: null  # Inherit configured Codex effort; or set medium, high, etc.
   codex_command: codex
   codex_timeout: 180
   max_steps: 15

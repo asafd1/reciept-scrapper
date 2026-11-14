@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .codex_planner import CodexPlanner
 from .engine import FlowSession, VendorEngine
 from .schema import Match, Step, Vendor
+from .network import check_url
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ def _stop_category(reason: str) -> str:
         reasons.append("authentication or verification may be required")
     if "outside" in text and ("host" in text or "scope" in text):
         reasons.append("host may be outside approved scope")
+    if any(word in text for word in ("render", "initializ", "loading", "script", "blocked resource")):
+        reasons.append("page rendering or resource loading failed")
     if any(word in text for word in ("no pdf", "no receipt", "no download", "no safe", "no usable", "no ... download", "download control", "pdf url")):
         reasons.append("no usable download control or PDF link observed")
     return "; ".join(reasons) if reasons else "planner could not find a safe flow (details withheld)"
@@ -81,11 +84,11 @@ class VendorLearner:
         self.planner = planner
         self.engine = engine or VendorEngine(cfg)
 
-    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None, subject_pattern=None, review=None):
+    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None, subject_pattern=None, review=None, approve_host=None):
         sender = parseaddr(message.get_from())[1].lower()
         if not sender or "@" not in sender:
             raise ValueError("Cannot learn a vendor without a valid sender address")
-        hosts = allowed_hosts if allowed_hosts is not None else discovery_hosts(message, existing)
+        hosts = list(allowed_hosts) if allowed_hosts is not None else discovery_hosts(message, existing)
         if not existing and not review and (not vendor_id or not vendor_name):
             raise ValueError("New vendor discovery requires a vendor ID and display name")
         identifier = existing.id if existing else vendor_id
@@ -100,6 +103,8 @@ class VendorLearner:
         steps, history = [], []
         maximum = self.cfg.drive.max_file_size_mb * 1024 * 1024
         candidate = None
+        recovered = False
+        denied_hosts = set()
         with FlowSession(message, hosts, self.cfg.discovery.timeout, maximum, self.cfg.discovery.headless) as session:
             for attempt in range(1, self.cfg.discovery.max_steps + 1):
                 context = {
@@ -117,9 +122,43 @@ class VendorLearner:
                                    identifier, attempt, _failure_category(exc))
                     raise
                 if "stop" in proposal:
+                    # One read-only refresh gives the planner diagnostics before a final stop.
+                    # It never interacts with authentication or verification controls.
+                    if session.page and not recovered and attempt < self.cfg.discovery.max_steps:
+                        recovered = True
+                        session.settle()
+                        history.append({"recovery": "Page diagnostics refreshed. Inspect rendering errors, blocked resources and observed scripts before stopping. If authentication or a challenge is actually present, stop again."})
+                        continue
                     reason = _stop_category(proposal["stop"])
                     logger.warning("Discovery stopped: vendor=%s attempt=%d reason=%s", identifier, attempt, reason)
                     raise ValueError(f"Discovery stopped: {reason}")
+                diagnostic = next((key for key in ("observe", "inspect_script", "approve_host") if key in proposal), None)
+                if diagnostic:
+                    logger.info("Discovery investigation: vendor=%s attempt=%d action=%s", identifier, attempt, diagnostic)
+                    try:
+                        payload = proposal[diagnostic]
+                        if diagnostic == "observe":
+                            session.settle()
+                        elif diagnostic == "inspect_script":
+                            session.inspect_script(payload["url"], payload.get("query", ""))
+                        else:
+                            host = payload["host"].lower()
+                            observed = session.observe()["observed_hosts"]
+                            if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host) or host not in observed:
+                                raise ValueError("Only exact observed hosts may be proposed")
+                            check_url("https://" + host, [host])
+                            if host in hosts:
+                                raise ValueError("Host is already approved")
+                            if host in denied_hosts or not approve_host or not approve_host(message, host):
+                                denied_hosts.add(host)
+                                raise ValueError("Host approval declined or unavailable; choose a flow within the approved scope")
+                            hosts.append(host)
+                            logger.info("Discovery host approved: host=%s", host)
+                        history.append({"investigation": diagnostic, "result": "ok"})
+                    except Exception as exc:
+                        history.append({"investigation": diagnostic, "error": str(exc)[:1000]})
+                        logger.warning("Discovery investigation failed: action=%s reason=%s", diagnostic, _failure_category(exc))
+                    continue
                 action = "invalid"
                 try:
                     step = Step.model_validate(proposal["step"])

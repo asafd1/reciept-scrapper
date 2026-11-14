@@ -5,12 +5,13 @@ import hashlib
 import html
 import logging
 import re
+from collections import deque
 from contextlib import AbstractContextManager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
 from src.extractors.custom import _try_rule
-from .network import check_url, decode_pdf, download_pdf, validate_pdf
+from .network import check_url, decode_pdf, download_pdf, download_script, validate_pdf
 from .schema import Step, Vendor
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,12 @@ class FlowSession(AbstractContextManager):
         self.allowed_hosts, self.timeout, self.max_bytes, self.headless = allowed_hosts, timeout, max_bytes, headless
         self.playwright = self.browser = self.context = self.page = None
         self._blocked_hosts = set()
+        self._console_errors = deque(maxlen=20)
+        self._network = deque(maxlen=40)
+        self._script_urls = set()
+        self._observed_hosts = set()
+        self._scripts = {}
+        self._script_findings = {}
 
     def __exit__(self, *args):
         try:
@@ -47,9 +54,72 @@ class FlowSession(AbstractContextManager):
         self.context.route("**/*", self._route)
         self.page = self.context.new_page()
         self.context.on("page", self._new_page)
+        self._attach_diagnostics(self.page)
 
     def _new_page(self, page):
         self.page = page
+        self._attach_diagnostics(page)
+
+    def _attach_diagnostics(self, page):
+        page.on("console", lambda msg: self._console_errors.append(msg.text[:1000]) if msg.type in {"error", "warning"} else None)
+        page.on("pageerror", lambda error: self._console_errors.append(str(error)[:1000]))
+        page.on("response", lambda response: self._network.append({"url": response.url[:2048], "status": response.status}))
+        page.on("requestfailed", lambda request: self._network.append({"url": request.url[:2048], "failure": request.failure}))
+        page.on("request", self._record_request)
+
+    def _record_request(self, request):
+        self._discover_hosts(request.url)
+        if request.resource_type == "script" and len(request.url) <= 2048 and len(self._script_urls) < 100:
+            self._script_urls.add(request.url)
+
+    def _discover_hosts(self, text):
+        for url in re.findall(r'https?://[^\s<>"\'`\\]+', html.unescape(text))[:200]:
+            try:
+                host = urlsplit(url).hostname
+                if host and len(self._observed_hosts) < 200:
+                    self._observed_hosts.add(host.lower())
+            except ValueError:
+                continue
+
+    def settle(self):
+        """Bounded rendering wait; diagnostics never submit forms or solve challenges."""
+        if not self.page or self.page.is_closed():
+            return
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=min(self.timeout * 1000, 3000))
+        except PlaywrightTimeout:
+            pass
+        placeholder = self.page.locator("flt-semantics-placeholder")
+        if placeholder.count():
+            # Flutter canvas apps expose their controls after accessibility activation.
+            placeholder.first.dispatch_event("click", timeout=1000)
+
+    def inspect_script(self, url, query=""):
+        self.observe()  # Include scripts inserted after navigation.
+        if url not in self._script_urls:
+            raise ValueError("Only an observed script URL may be inspected")
+        if url not in self._scripts:
+            if len(self._scripts) >= 4:
+                raise ValueError("Script inspection budget exhausted")
+            self._scripts[url] = download_script(url, self.allowed_hosts, self.timeout)
+        text = self._scripts[url]
+        lowered = text.lower()
+        self._discover_hosts(text)
+        terms = [query] if query else ["fallback", "invoice", "receipt", "download", "MailID", "https://"]
+        excerpts, seen = [], set()
+        for term in terms:
+            start = 0
+            for _ in range(8):
+                index = lowered.find(term.lower(), start)
+                if index < 0:
+                    break
+                start = index + max(1, len(term))
+                bucket = index // 300
+                if bucket not in seen:
+                    excerpts.append(text[max(0, index - 200):index + 650])
+                    seen.add(bucket)
+        self._script_findings[url] = {"size": len(text), "query": query, "excerpts": "\n...\n".join(excerpts)[:24000]}
 
     def _route(self, route):
         try:
@@ -139,11 +209,21 @@ class FlowSession(AbstractContextManager):
 
     def observe(self) -> dict:
         observation = {"variables": {k: v[:10000] for k, v in self.values.items() if k != "body"}}
-        if self.page:
+        observation["blocked_hosts"] = sorted(self._blocked_hosts)
+        if self.page and not self.page.is_closed():
             observation["page_url"] = self.page.url
             observation["accessibility"] = self.page.locator("body").aria_snapshot()[:14000]
             # DOM is data only; never allow model-generated JavaScript execution.
             observation["html"] = self.page.locator("body").inner_html()[:18000]
+            self._discover_hosts(self.page.locator("body").inner_html()[:250000])
+            for src in self.page.locator("script[src]").evaluate_all("nodes => nodes.map(node => node.src).slice(0, 100)"):
+                if len(src) <= 2048 and len(self._script_urls) < 100:
+                    self._script_urls.add(urljoin(self.page.url, src))
+                self._discover_hosts(src)
+            observation["ready_state"] = self.page.evaluate("document.readyState")
+        observation.update(console_errors=list(self._console_errors), network=list(self._network),
+                           script_urls=sorted(self._script_urls), observed_hosts=sorted(self._observed_hosts),
+                           inspected_scripts=self._script_findings)
         return observation
 
 

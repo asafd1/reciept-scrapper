@@ -16,11 +16,30 @@ class DiscoveryRequired(RuntimeError):
 
 
 class ReceiptResolver:
-    def __init__(self, cfg, approve, allow_discovery=True, vendor_identity=None):
+    def __init__(self, cfg, approve, allow_discovery=True, vendor_identity=None, approve_host=None):
         self.cfg, self.approve, self.allow_discovery = cfg, approve, allow_discovery
         self.vendor_identity = vendor_identity
+        self.approve_host = approve_host
         self.registry = VendorRegistry(cfg.vendors.directory) if cfg.vendors.enabled else None
         self.engine = VendorEngine(cfg)
+
+    def discover(self, message, vendor=None):
+        """Run the shared approved discovery and replay path for one message."""
+        if not self.registry or not self.allow_discovery or not self.cfg.discovery.enabled:
+            raise DiscoveryRequired("Vendor discovery is disabled")
+        vendor = vendor or self.registry.match(message)
+        hosts = discovery_hosts(message, vendor)
+        if not self.approve(message, vendor, hosts):
+            raise DiscoveryRequired(f"Discovery declined for message {message.id}; no config changed")
+        if not self.vendor_identity:
+            raise DiscoveryRequired("Interactive vendor approval is required")
+        try:
+            _, attachments, path = VendorLearner(self.cfg, self.registry).learn(
+                message, vendor, hosts, review=self.vendor_identity, approve_host=self.approve_host)
+        except Exception as exc:
+            raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc
+        logger.info("Verified vendor config saved: %s", path)
+        return attachments
 
     def resolve(self, message, dry_run=False):
         vendor = self.registry.match(message) if self.registry else None
@@ -40,14 +59,7 @@ class ReceiptResolver:
             return []
         if not self.registry or not self.allow_discovery or not self.cfg.discovery.enabled:
             raise DiscoveryRequired(f"Message {message.id} needs vendor discovery. Run python -m src.main process interactively.")
-        hosts = discovery_hosts(message, vendor)
-        if not self.approve(message, vendor, hosts):
-            raise DiscoveryRequired(f"Discovery declined for message {message.id}; stopped without marking it processed")
-        if not self.vendor_identity:
-            raise DiscoveryRequired("Interactive vendor approval is required")
         try:
-            _, attachments, path = VendorLearner(self.cfg, self.registry).learn(message, vendor, hosts, review=self.vendor_identity)
+            return self.discover(message, vendor)
         except Exception as exc:
             raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc
-        logger.info("Verified vendor config saved: %s", path)
-        return attachments

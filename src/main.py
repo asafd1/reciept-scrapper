@@ -93,7 +93,8 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
 
     error_handler = ErrorHandler(cfg)
     processor = EmailProcessor(client, cfg)
-    resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_review_vendor_identity)
+    resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_review_vendor_identity,
+                               approve_host=_approve_discovery_host)
 
     critical_error: Exception | None = None
     try:
@@ -275,6 +276,44 @@ def _review_vendor_identity(message, identity, registry, existing=None):
         identity = values
 
 
+def _approve_discovery_host(message, host):
+    if not sys.stdin.isatty():
+        return False
+    click.echo(f"Discovery for message {message.id} found an additional host: {host}")
+    click.echo("Loading it may share receipt URLs, referrer and browser metadata with this host. Approval applies to this recipe and its replay.")
+    return click.confirm("Allow this additional host?", default=False)
+
+
+@cli.command("learn-vendor")
+@click.option("--config", "config_path", default="config/config.yaml", show_default=True)
+@click.option("--message-id", required=True, help="Gmail message ID containing a receipt link")
+@click.option("--vendor-id", default=None, help="Vendor key to repair; otherwise infer from the message")
+@click.option("--verbose", "verbose", is_flag=True)
+def learn_vendor(config_path, message_id, vendor_id, verbose):
+    """Run discovery for one message without processing a Gmail batch."""
+    cfg = _load_and_log(config_path, verbose)
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate()
+    except (ConnectionCheckError, RefreshError) as exc:
+        raise click.ClickException(str(exc)) from None
+    raw = client.gmail.users().messages().get(userId="me", id=message_id, format="full").execute()
+    message = EmailMessage(raw)
+    registry = VendorRegistry(cfg.vendors.directory)
+    matched = registry.match(message)
+    vendor = registry.vendors.get(vendor_id) if vendor_id else matched
+    if matched and vendor_id and matched.id != vendor_id:
+        raise click.ClickException(f"Message already matches {matched.id}; use that vendor key to repair it")
+    resolver = ReceiptResolver(cfg, _approve_discovery, vendor_identity=_review_vendor_identity,
+                               approve_host=_approve_discovery_host)
+    try:
+        resolver.discover(message, vendor)
+    except DiscoveryRequired as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo("Vendor discovery completed and replay verified.")
+
+
 def _run(
     processor: EmailProcessor,
     storage: DriveStorage,
@@ -286,7 +325,7 @@ def _run(
 ) -> None:
     logger = logging.getLogger(__name__)
     resolver = resolver or ReceiptResolver(cfg, _approve_discovery,
-        vendor_identity=_review_vendor_identity)
+        vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host)
     threads = processor.get_receipt_threads()
     logger.info("Processing %d thread(s)", len(threads))
 

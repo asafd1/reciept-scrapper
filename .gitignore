@@ -23,6 +23,7 @@ config/bws-token-status.tmp
 !/config/vendors/arnona-tel-aviv.yaml
 !/config/vendors/iec.yaml
 !/config/vendors/mei-avivim.yaml
+!/config/vendors/bezeq.yaml
 
 # Logs and runtime data
 logs/

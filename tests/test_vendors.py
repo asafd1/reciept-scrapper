@@ -20,7 +20,7 @@ from src.main import _approve_discovery, _review_vendor_identity, _run, cli
 from src.receipts import prepare_receipt
 from src.vendors.discovery import VendorLearner, discovery_hosts
 from src.vendors.engine import FlowSession, VendorEngine
-from src.vendors.network import check_url, download_pdf, validate_pdf
+from src.vendors.network import check_url, download_pdf, download_script, validate_pdf
 from src.vendors.registry import VendorRegistry
 from src.vendors.schema import Step, Vendor
 from src.vendors.service import DiscoveryRequired, ReceiptResolver
@@ -104,6 +104,15 @@ class VendorTests(unittest.TestCase):
         raw["steps"][0]["python"] = "exec()"
         with self.assertRaises(ValidationError):
             Vendor.model_validate(raw)
+
+    def test_observation_reports_blocked_hosts_without_request_tokens(self):
+        with FlowSession(message(), ["receipts.example.com"]) as session:
+            route = Mock()
+            route.request.url = "https://assets.example.net/app.js?token=SECRET"
+            session._route(route)
+            observation = session.observe()
+        self.assertEqual(observation["blocked_hosts"], ["assets.example.net"])
+        self.assertNotIn("SECRET", json.dumps(observation))
 
     def test_attachment_only_vendor_names_and_scopes_shared_sender(self):
         vendor = Vendor.model_validate({"id": "lobby99", "name": "Lobby 99", "display_name": "לובי 99",
@@ -218,6 +227,38 @@ class VendorTests(unittest.TestCase):
             VendorLearner(self.cfg, self.registry, self.planner()).learn(message(), vendor_id="example-shop", vendor_name="Example shop")
         self.assertFalse(list(Path(self.temp.name).glob("*.yaml")))
 
+    def test_denied_host_is_not_added_and_is_not_prompted_again(self):
+        planner, approve, session = Mock(), Mock(return_value=False), Mock()
+        session.values = {"body": message().get_body()}
+        session.page = None
+        session.observe.return_value = {"observed_hosts": ["cdn.example.com"]}
+        planner.next_step.side_effect = [{"approve_host": {"host": "cdn.example.com"}},
+                                         {"approve_host": {"host": "cdn.example.com"}}, {"stop": "No safe flow"}]
+        hosts = ["receipts.example.com"]
+        with patch("src.vendors.discovery.FlowSession") as factory, patch("src.vendors.discovery.check_url"):
+            factory.return_value.__enter__.return_value = session
+            with self.assertRaisesRegex(ValueError, "no usable download"):
+                VendorLearner(self.cfg, self.registry, planner).learn(message(), allowed_hosts=hosts,
+                    vendor_id="example", vendor_name="Example", approve_host=approve)
+        approve.assert_called_once()
+        self.assertEqual(hosts, ["receipts.example.com"])
+        self.assertEqual(list(Path(self.temp.name).glob("*.yaml")), [])
+
+    def test_unobserved_and_private_hosts_cannot_be_approved(self):
+        for host, observed in [("invented.example.com", []), ("127.0.0.1", ["127.0.0.1"])]:
+            planner, approve, session = Mock(), Mock(return_value=True), Mock()
+            session.values = {"body": message().get_body()}
+            session.page = None
+            session.observe.return_value = {"observed_hosts": observed}
+            planner.next_step.side_effect = [{"approve_host": {"host": host}}, {"stop": "No safe flow"}]
+            with patch("src.vendors.discovery.FlowSession") as factory, patch(
+                "src.vendors.discovery.check_url", side_effect=ValueError("Non-public host")):
+                factory.return_value.__enter__.return_value = session
+                with self.assertRaises(ValueError):
+                    VendorLearner(self.cfg, self.registry, planner).learn(message(), vendor_id="example",
+                        vendor_name="Example", approve_host=approve)
+            approve.assert_not_called()
+
     def test_discovery_logs_steps_and_safe_failure_categories(self):
         planner = Mock()
         planner.next_step.side_effect = [
@@ -329,6 +370,25 @@ class VendorTests(unittest.TestCase):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_script_size_and_redirect_scope_are_bounded(self):
+        response = Mock(is_redirect=False)
+        response.iter_content.return_value = [b"abcd", b"efgh"]
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        with patch("src.vendors.network.requests.Session") as session, patch("src.vendors.network.check_url"):
+            session.return_value.__enter__.return_value.get.return_value = response
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                download_script("https://example.com/app.js", ["example.com"], 1, max_bytes=5)
+        response = Mock(is_redirect=True, headers={"Location": "https://private.example/app.js"})
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        with patch("src.vendors.network.requests.Session") as session, patch(
+            "src.vendors.network.check_url", side_effect=[None, ValueError("blocked redirect")]):
+            session.return_value.__enter__.return_value.get.return_value = response
+            with self.assertRaisesRegex(ValueError, "blocked redirect"):
+                download_script("https://example.com/app.js", ["example.com"], 1)
+            self.assertEqual(session.return_value.__enter__.return_value.get.call_count, 1)
+
     @patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))])
     def test_host_scope_schemes_credentials_and_ports(self, dns):
         self.assertEqual(check_url("https://pdf.example.com/a", ["*.example.com"]), "https://pdf.example.com/a")
@@ -403,6 +463,69 @@ class BrowserTests(unittest.TestCase):
         session._route(route)
         route.abort.assert_called_once()
         route.continue_.assert_not_called()
+
+    def test_inspection_requires_observed_script_and_reuses_bounded_cache(self):
+        session = self.session()
+        session.page.route("**/*", lambda route: route.fulfill(content_type="text/html", body='<script src="/app.js"></script>'))
+        session.page.goto("https://receipts.example.com/")
+        with patch("src.vendors.engine.download_script", return_value='fallback="https://fallback.example.net/invoice"') as read:
+            with self.assertRaisesRegex(ValueError, "observed script"):
+                session.inspect_script("https://receipts.example.com/invented.js")
+            session.inspect_script("https://receipts.example.com/app.js", "fallback")
+            session.inspect_script("https://receipts.example.com/app.js", "invoice")
+            read.assert_called_once()
+        self.assertIn("fallback.example.net", session.observe()["observed_hosts"])
+
+    def test_discovery_recovers_inspects_bundle_approves_fallback_and_replays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = AppConfig.model_validate({"drive": {"base_folder_id": "test"}, "vendors": {"directory": directory}})
+            registry = VendorRegistry(directory)
+            original_open = FlowSession._open_browser
+            opened = []
+            def open_fixture(session):
+                if session.page:
+                    return
+                original_open(session)
+                opened.append(session)
+                def fixture(route):
+                    url = route.request.url
+                    if url.endswith("receipt.pdf"):
+                        route.fulfill(content_type="application/pdf", body=PDF,
+                                      headers={"Content-Disposition": "attachment; filename=receipt.pdf"})
+                    elif url.endswith("app.js"):
+                        route.fulfill(content_type="application/javascript", body='console.error("Rendering failed");')
+                    elif "fallback.example.net" in url:
+                        route.fulfill(content_type="text/html", body='<a id="pdf" href="/receipt.pdf">Download</a>')
+                    else:
+                        route.fulfill(content_type="text/html", body='<script src="/app.js"></script>')
+                session.context.route("**/*", fixture)
+            planner = Mock()
+            planner.next_step.side_effect = [
+                {"step": {"action": "extract", "pattern": r'/invoice/([^"\s]+)', "target": "token"}},
+                {"step": {"action": "navigate", "value": "https://receipts.example.com/invoice/{token}"}},
+                {"stop": "No download visible"},
+                {"inspect_script": {"url": "https://receipts.example.com/app.js", "query": "fallback"}},
+                {"approve_host": {"host": "fallback.example.net"}},
+                {"step": {"action": "navigate", "value": "https://fallback.example.net/invoice/{token}"}},
+                {"step": {"action": "download", "selector": "#pdf"}},
+            ]
+            approve = Mock(return_value=True)
+            with patch.object(FlowSession, "_open_browser", open_fixture), \
+                 patch("src.vendors.engine.check_url", side_effect=lambda url, hosts: url), \
+                 patch("src.vendors.discovery.check_url"), \
+                 patch("src.vendors.engine.download_script", return_value='const fallback="https://fallback.example.net/invoice/";'):
+                vendor, files, path = VendorLearner(cfg, registry, planner).learn(message(),
+                    vendor_id="example", vendor_name="Example", approve_host=approve)
+            self.assertEqual(len(opened), 2)
+            self.assertEqual(files[0]["data"], PDF)
+            self.assertTrue(path.exists())
+            self.assertEqual(len(vendor.steps), 4, "Investigations must not become replay steps")
+            self.assertIn("fallback.example.net", vendor.allowed_hosts)
+            approve.assert_called_once_with(unittest.mock.ANY, "fallback.example.net")
+            contexts = [call.args[0] for call in planner.next_step.call_args_list]
+            self.assertTrue(any(c["observation"]["console_errors"] for c in contexts))
+            self.assertTrue(any(c["observation"]["network"] for c in contexts))
+            self.assertTrue(any(any("recovery" in h for h in c["history"]) for c in contexts))
 
     def test_browser_learning_and_fresh_replay_promote_recipe(self):
         with tempfile.TemporaryDirectory() as directory:

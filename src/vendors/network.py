@@ -46,6 +46,26 @@ def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int
         raise ValueError("Too many receipt redirects")
 
 
+def download_script(url: str, allowed_hosts: list[str], timeout: int, max_bytes=4 * 1024 * 1024) -> str:
+    """Read observed public app code as data, with bounded redirects and size."""
+    with requests.Session() as session:
+        for _ in range(6):
+            check_url(url, allowed_hosts)
+            with session.get(url, timeout=timeout, allow_redirects=False, stream=True) as response:
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["Location"])
+                    continue
+                response.raise_for_status()
+                chunks, size = [], 0
+                for chunk in response.iter_content(65536):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("Script exceeds inspection size limit")
+                    chunks.append(chunk)
+                return b"".join(chunks).decode("utf-8", errors="replace")
+        raise ValueError("Too many script redirects")
+
+
 def decode_pdf(data: bytes, content_type: str, max_bytes: int) -> bytes:
     # Existing vendors sometimes wrap PDFs in JSON data URLs.
     if "json" in content_type:

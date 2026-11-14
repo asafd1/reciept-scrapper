@@ -56,8 +56,14 @@ python -m src.main process --limit 20
 
 No OpenAI API key is required. Discovery requires a ChatGPT login and does not
 fall back to API-key billing. Codex subscription usage limits apply. Leave
-`discovery.model` blank to use the Codex CLI default, or specify an available
-Codex model. `discovery.codex_command` can be a full executable path if `codex`
+`discovery.model` blank to inherit your Codex model preference, or specify an available
+Codex model. `discovery.reasoning_effort` defaults to `null`, which inherits
+`model_reasoning_effort` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`),
+including its selected profile. Set it explicitly to override that preference.
+When no preference exists, the CLI default applies. Only model and effort are
+imported; user tools, hooks, providers and instructions remain isolated. Discovery
+logs the effective model and effort reported by the CLI without storing its raw output.
+`discovery.codex_command` can be a full executable path if `codex`
 is not on PATH. `discovery.codex_timeout` (default 180 seconds) limits each
 planning call; `discovery.timeout` limits browser/receipt requests separately.
 Known vendor scripts do not invoke Codex or need a Codex login.
@@ -415,8 +421,21 @@ are blocked. For legacy compatibility a vendor may specify `legacy_rule` instead
 of steps; old inline `auto_detection.rules` are also supported.
 
 Discovery invokes `codex exec` to propose one validated action at a time using
-the same interpreter as runtime. It receives page HTML and an accessibility
-snapshot after actions. Codex runs in a temporary directory with read-only
+the same interpreter as runtime. It receives bounded page HTML, accessibility,
+console errors, response statuses, failed requests, script URLs and blocked hosts.
+Discovery-only actions can wait for rendering, enable Flutter's accessibility
+tree, inspect up to four observed public scripts (4 MiB each, with bounded search
+excerpts), and request approval for an exact hostname observed in the page,
+requests or inspected scripts. Script content is read as data and never executed
+by the learner. Script requests and redirects use the same public-host checks.
+Additional host approvals default to no, cannot be granted unattended, and are
+included in the saved recipe only after successful replay. Denied hosts are not
+prompted again during that discovery. If resources were blocked, the planner can
+retry navigation after approval. Before a final stop, a browser session gets one
+bounded read-only refresh to distinguish loading failures from authentication.
+These investigations consume the shared step budget and are not saved as recipe
+steps. A reCAPTCHA script alone is not evidence of an interactive challenge.
+Codex runs in a temporary directory with read-only
 sandboxing, shell commands and apps disabled, user configuration ignored, and
 ephemeral sessions. Receipt data is sent through stdin, and temporary structured
 responses are deleted after validation. The scraper executes all browser actions
@@ -430,8 +449,7 @@ learner is instructed to extract changing tokens rather than save sample URLs.
 Authentication, CAPTCHA, MFA, forms requiring user input, and arbitrary JavaScript
 actions are outside the learner's supported workflow. Browser sessions are
 temporary and do not import your personal browser cookies. Additional redirect,
-API, or CDN hosts may require a manually adjusted recipe and another discovery
-approval. A replay on one receipt checks reproducibility for that receipt; it
+API, or CDN hosts require explicit approval when discovered. A replay on one receipt checks reproducibility for that receipt; it
 does not prove correctness for all future messages.
 
 ## Tests

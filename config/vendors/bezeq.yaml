@@ -1,0 +1,57 @@
+version: 1
+id: bezeq
+name: בזק
+display_name: בזק
+metadata:
+  source: pdf
+  issue_date_format: '%d/%m/%Y'
+match:
+  senders:
+  - bezeq_mail@bezeq.co.il
+  subject_pattern: החשבונית החודשית שלך בבזק כאן
+allowed_hosts:
+- bezeq.co.il
+- bmailer.bezeq.co.il
+- my.bezeq.co.il
+- myinvoice.bezeq.co.il
+- reports.bezeq.co.il
+- self.bezeq.co.il
+- www.bezeq.co.il
+- bmy.bezeq.co.il
+steps:
+- action: extract
+  source: body
+  pattern: href=["']https://myinvoice\.bezeq\.co\.il/\?MailID=([^&"'\s<>]+)
+  group: 1
+  decode_base64: false
+  target: mail_id
+  headers: {}
+- action: template
+  source: body
+  group: 1
+  decode_base64: false
+  target: fallback_url
+  value: https://bmy.bezeq.co.il/?MailID={mail_id}
+  headers: {}
+- action: navigate
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  value: '{fallback_url}'
+  headers: {}
+- action: wait_for
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  selector: role=button[name="הצג חשבונית, נפתח בפורמט PDF בחלון חדש"]
+  headers: {}
+- action: download
+  source: body
+  group: 1
+  decode_base64: false
+  target: url
+  selector: role=button[name="הצג חשבונית, נפתח בפורמט PDF בחלון חדש"]
+  headers: {}
+timeout: 30

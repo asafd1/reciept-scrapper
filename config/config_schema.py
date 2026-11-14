@@ -3,7 +3,7 @@ Pydantic configuration models — loaded from config/config.yaml
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -112,7 +112,8 @@ class VendorsConfig(BaseModel):
 
 class DiscoveryConfig(BaseModel):
     enabled: bool = True
-    model: str = ""  # Optional Codex model override; blank uses the CLI default.
+    model: str = ""  # Blank inherits Codex config.toml, then the CLI default.
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = None
     codex_command: str = "codex"  # Command on PATH or full executable path.
     codex_timeout: int = Field(default=180, ge=1, le=600)
     max_steps: int = Field(default=15, ge=1, le=50)
