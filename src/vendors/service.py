@@ -53,7 +53,9 @@ class ReceiptResolver:
                 for receipt in result:
                     validate_pdf(receipt["data"], self.cfg.drive.max_file_size_mb * 1024 * 1024)
                 return result
-        except Exception:
+        except Exception as exc:
+            if "BrowserType.launch" in str(exc) and "Executable doesn't exist" in str(exc):
+                raise DiscoveryRequired("Playwright Chromium is not installed. Install it with python -m playwright install chromium, or set PLAYWRIGHT_BROWSERS_PATH to the installed browser directory.") from exc
             logger.warning("Receipt extraction failed for message %s; discovery is required", message.id)
         if dry_run:
             return []

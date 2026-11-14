@@ -8,6 +8,7 @@ import base64
 import logging
 from email import message_from_bytes
 from email.header import decode_header
+from email.utils import parseaddr
 from typing import Any
 
 from googleapiclient.errors import HttpError
@@ -17,6 +18,25 @@ from src.gmail.client import GmailClient
 from src.gmail.query_builder import build_gmail_query
 
 logger = logging.getLogger(__name__)
+
+
+def sender_matches(sender: str, rules: list[str]) -> bool:
+    address = parseaddr(sender)[1].casefold()
+    if "@" not in address:
+        return False
+    domain = address.rsplit("@", 1)[1]
+    for raw in rules:
+        rule = raw.strip().casefold()
+        if rule.startswith("@"):
+            rule = rule[1:]
+        if not rule:
+            continue
+        if "@" in rule:
+            if address == rule:
+                return True
+        elif domain == rule or domain.endswith("." + rule):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -113,12 +133,14 @@ class EmailProcessor:
         self.cfg = cfg
         self.strict_errors = False
 
-    def get_receipt_threads(self) -> list[dict]:
+    def get_receipt_threads(self, review: bool = False) -> list[dict]:
         """
         Search individual messages, then group the matches by thread.
         The limit bounds matching messages, and thus also bounds threads.
         """
-        query = build_gmail_query(self.cfg)
+        if not review and not self.cfg.email.include_senders:
+            return []
+        query = build_gmail_query(self.cfg, review=review)
         logger.info("Gmail query: %s", query)
 
         try:
@@ -145,6 +167,12 @@ class EmailProcessor:
                 raw = self.client.gmail.users().messages().get(
                     userId="me", id=stub["id"], format="full").execute()
                 message = EmailMessage(raw)
+                included = self.cfg.email.include_senders
+                if review:
+                    if sender_matches(message.get_from(), included + self.cfg.email.exclude_senders):
+                        continue
+                elif not sender_matches(message.get_from(), included):
+                    continue
                 group = threads.setdefault(message.thread_id, {"thread_id": message.thread_id, "messages": []})
                 group["messages"].append(message)
             except Exception:

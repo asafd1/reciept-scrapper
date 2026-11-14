@@ -10,14 +10,14 @@ from src.utils.date_utils import build_date_range_query
 logger = logging.getLogger(__name__)
 
 
-def build_gmail_query(cfg: AppConfig) -> str:
+def build_gmail_query(cfg: AppConfig, review: bool = False) -> str:
     """
     Construct the Gmail search query from configuration.
 
     General filters apply together, with OR within each list. Explicitly included
-    labels are an alternative to the general filters. Sender exclusions are
-    applied outside that OR so they restrict both branches. Date, processed-label,
-    and attachment restrictions also apply to the complete query.
+    labels are an alternative to the general filters. Approved searches require
+    an included sender; review searches exclude both known sender lists. Date,
+    processed-label, and attachment restrictions apply to the complete query.
     """
     email = cfg.email
     parts: list[str] = []
@@ -29,9 +29,6 @@ def build_gmail_query(cfg: AppConfig) -> str:
         general.append(f"({label_q})")
 
     # Senders — OR logic
-    if email.senders:
-        sender_q = " OR ".join(f"from:{s}" for s in email.senders)
-        general.append(f"({sender_q})")
 
     # Subject keywords — OR logic
     if email.subject_keywords:
@@ -45,8 +42,15 @@ def build_gmail_query(cfg: AppConfig) -> str:
         parts.extend(general)
 
     # Global exclusions also filter messages admitted by include_labels.
-    for sender in email.exclude_senders:
-        parts.append(f'-from:"{sender}"')
+    included = email.include_senders
+    if review:
+        for sender in [*included, *email.exclude_senders]:
+            parts.append(f'-from:"{sender.lstrip("@")}"')
+    elif included:
+        parts.append("(" + " OR ".join('from:"' + sender.lstrip('@') + '"' for sender in included) + ")")
+    else:
+        # Callers avoid executing the approved search when the whitelist is empty.
+        parts.append('from:"__no_approved_sender__"')
 
     # Date range
     date_parts = build_date_range_query(email.time_range)

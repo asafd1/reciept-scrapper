@@ -243,13 +243,18 @@ and automated notification tests do not contact Resend or read live API keys.
 
 ### Processing commands
 
-The general Gmail search uses the configured subject keywords, optional sender
-and label filters, and excluded sender domains. `email.include_labels` adds a
-separate OR branch: messages with those labels are included regardless of subject,
-sender filters. Sender exclusions still apply to both branches. The configured date range and processed
-label apply to both branches. Exclusions are sender searches, not general text
-keywords, so a receipt mentioning Reddit or LinkedIn is not excluded solely for
-mentioning them. Matching messages still need a PDF attachment or vendor flow.
+The Gmail search uses the configured subject keywords and label filters. Only
+addresses or domains in `email.include_senders` are processed; an included
+subdomain or address takes precedence over an excluded parent domain. Explicitly included
+labels provide an alternative to the general subject and label filters, but still
+require an approved sender.
+
+Interactive manual runs search separately for unknown senders and offer to include,
+exclude, or skip each sender domain. Decisions are saved to the selected configuration,
+including during dry runs. Newly included messages are processed in that run.
+Unattended and noninteractive runs process approved senders only. An excluded parent
+domain prevents its subdomains from appearing in review; add an approved subdomain
+to the whitelist directly. Matching messages still need a PDF attachment or vendor flow.
 
 ```powershell
 python -m src.main process                     # Prompt on unknown/broken vendors

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import html
 import logging
+import os
 import re
 from collections import deque
 from contextlib import AbstractContextManager
@@ -47,7 +48,16 @@ class FlowSession(AbstractContextManager):
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
             raise RuntimeError("Install playwright and run: python -m playwright install chromium") from exc
-        self.playwright = sync_playwright().start()
+        # Use the workspace browser installation when no explicit override is set.
+        local_browsers = Path(__file__).resolve().parents[2] / ".playwright"
+        use_local = "PLAYWRIGHT_BROWSERS_PATH" not in os.environ and any(local_browsers.glob("chromium_headless_shell-*"))
+        if use_local:
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(local_browsers)
+        try:
+            self.playwright = sync_playwright().start()
+        finally:
+            if use_local:
+                os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
         self.browser = self.playwright.chromium.launch(headless=self.headless)
         self.context = self.browser.new_context(accept_downloads=True, service_workers="block")
         self.context.set_default_timeout(self.timeout * 1000)

@@ -1,33 +1,35 @@
-import unittest
+﻿import unittest
 
 from config.config_schema import AppConfig
 from src.gmail.query_builder import build_gmail_query
+from src.gmail.processor import sender_matches
 
 
 class GmailQueryTests(unittest.TestCase):
     def config(self, email):
         return AppConfig.model_validate({"drive": {"base_folder_id": "root"}, "email": email})
 
-    def test_sender_exclusions_apply_to_general_and_labeled_messages(self):
-        cfg = self.config({"labels": ["general"], "senders": ["@example.com"],
-                           "subject_keywords": ["receipt", "invoice"],
-                           "exclude_senders": ["reddit.com", "quora.com"],
-                           "include_labels": ["receipts", "receipts/donations"],
+    def test_approved_sender_applies_to_label_branch_and_overrides_exclusion(self):
+        cfg = self.config({"subject_keywords": ["receipt"], "include_labels": ["receipts"],
+                           "include_senders": ["b.a.com"], "exclude_senders": ["a.com"],
                            "time_range": {"enabled": False}})
-        self.assertEqual(build_gmail_query(cfg),
-            '(((label:general) (from:@example.com) (subject:"receipt" OR subject:"invoice")) OR '
-            '(label:"receipts" OR label:"receipts/donations")) '
-            '-from:"reddit.com" -from:"quora.com" -label:receipts/processed')
+        query = build_gmail_query(cfg)
+        self.assertIn('OR (label:"receipts")', query)
+        self.assertIn('(from:"b.a.com")', query)
+        self.assertNotIn('-from:', query)
+        self.assertTrue(sender_matches('Name <user@b.a.com>', cfg.email.include_senders))
+        self.assertFalse(sender_matches('user@notb.a.com', cfg.email.include_senders))
 
-    def test_no_filters_means_labels_do_not_restrict_mail(self):
-        cfg = self.config({"include_labels": ["receipts"], "time_range": {"enabled": False}})
-        self.assertEqual(build_gmail_query(cfg), "-label:receipts/processed")
-
-    def test_exclusion_is_a_filter_even_without_subjects(self):
-        cfg = self.config({"include_labels": ["receipts"], "exclude_senders": ["quora.com"],
+    def test_review_excludes_both_lists(self):
+        cfg = self.config({"include_senders": ["@allowed.com"], "exclude_senders": ["blocked.com"],
                            "time_range": {"enabled": False}})
-        self.assertEqual(build_gmail_query(cfg),
-                         '-from:"quora.com" -label:receipts/processed')
+        query = build_gmail_query(cfg, review=True)
+        self.assertIn('-from:"allowed.com"', query)
+        self.assertIn('-from:"blocked.com"', query)
+
+    def test_empty_whitelist_cannot_search_all_mail(self):
+        cfg = self.config({"time_range": {"enabled": False}})
+        self.assertIn('__no_approved_sender__', build_gmail_query(cfg))
 
 
 if __name__ == "__main__":

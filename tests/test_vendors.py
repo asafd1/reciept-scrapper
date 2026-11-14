@@ -66,6 +66,17 @@ class VendorTests(unittest.TestCase):
             self.assertTrue(_approve_discovery(message(), None, ["example.com"]))
         self.assertTrue(confirm.call_args.kwargs["default"])
 
+    def test_discovery_confirmation_shows_numbered_message(self):
+        msg = message(sender="\u05e9\u05dc\u05d5\u05dd <billing@example.com>")
+        msg._display_number = 3
+        with patch("src.main.sys.stdin.isatty", return_value=True), \
+             patch("src.main.click.confirm", return_value=True), \
+             patch("src.main.click.echo") as echo:
+            _approve_discovery(msg, None, ["example.com"])
+        line = echo.call_args_list[0].args[0]
+        self.assertTrue(line.startswith("3. \u05dd\u05d5\u05dc\u05e9 <billing@example.com> | Invoice |"))
+        self.assertIn("Approval requested", line)
+
     def test_dynamic_recipe_uses_each_message_not_sample_url(self):
         with patch("src.vendors.engine.download_pdf", return_value=PDF) as download:
             engine = VendorEngine(self.cfg)
@@ -327,10 +338,11 @@ class VendorTests(unittest.TestCase):
         self.assertIn("has:attachment", build_gmail_query(self.cfg))
 
     def test_search_fetches_only_matching_messages(self):
+        self.cfg.email.include_senders = ["billing@example.com"]
         client = Mock()
         api = client.gmail.users.return_value.messages.return_value
         api.list.return_value.execute.return_value = {"messages": [{"id": "m1", "threadId": "t1"}]}
-        api.get.return_value.execute.return_value = {"id": "m1", "threadId": "t1", "payload": {}}
+        api.get.return_value.execute.return_value = {"id": "m1", "threadId": "t1", "payload": {"headers": [{"name": "From", "value": "billing@example.com"}]}}
         threads = EmailProcessor(client, self.cfg).get_receipt_threads()
         self.assertEqual([m.id for m in threads[0]["messages"]], ["m1"])
         client.gmail.users.return_value.threads.assert_not_called()

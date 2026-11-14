@@ -13,13 +13,13 @@ email:
   # Gmail labels to filter (OR logic - matches any of these)
   labels: []
 
-  # Also include messages with these labels, regardless of subject or exclusions.
+  # Also include messages with these labels, regardless of subject filters.
   include_labels: []
 
-  # Email senders to filter (OR logic - supports @domain.com partial match)
-  senders: []
+  # Exact email addresses or domains approved for processing (including subdomains).
+  include_senders: []
 
-  # Exclude noisy sender domains from the general search; labeled mail is retained.
+  # Senders omitted from manual review; explicit inclusions take precedence.
   exclude_senders:
     - "quora.com"
     - "reddit.com"

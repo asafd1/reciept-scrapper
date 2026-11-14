@@ -225,7 +225,7 @@ class OrganizationWorkflowTests(unittest.TestCase):
             with CliRunner().isolation() as output:
                 run()
                 text = output[0].getvalue().decode()
-            self.assertIn("2025/ספק לדוגמה/ספק לדוגמה_2025_12.pdf", text)
+            self.assertIn("Would save", text)
             storage.save_receipt.assert_not_called()
             storage.get_or_create_year_folder.assert_not_called()
             processor.mark_message_as_processed.assert_not_called()

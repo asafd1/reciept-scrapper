@@ -26,32 +26,11 @@ steps:
   decode_base64: false
   target: mail_id
   headers: {}
-- action: template
-  source: body
-  group: 1
-  decode_base64: false
-  target: fallback_url
-  value: https://bmy.bezeq.co.il/?MailID={mail_id}
-  headers: {}
-- action: navigate
+- action: request
   source: body
   group: 1
   decode_base64: false
   target: url
-  value: '{fallback_url}'
-  headers: {}
-- action: wait_for
-  source: body
-  group: 1
-  decode_base64: false
-  target: url
-  selector: role=button[name="הצג חשבונית, נפתח בפורמט PDF בחלון חדש"]
-  headers: {}
-- action: download
-  source: body
-  group: 1
-  decode_base64: false
-  target: url
-  selector: role=button[name="הצג חשבונית, נפתח בפורמט PDF בחלון חדש"]
+  value: https://bmy.bezeq.co.il/Execute/GetInvoiceFile/?mailId={mail_id}
   headers: {}
 timeout: 30

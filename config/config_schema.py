@@ -24,7 +24,7 @@ class TimeRangeConfig(BaseModel):
 class EmailConfig(BaseModel):
     labels: List[str] = Field(default_factory=list)
     include_labels: List[str] = Field(default_factory=list)
-    senders: List[str] = Field(default_factory=list)
+    include_senders: List[str] = Field(default_factory=list)
     exclude_senders: List[str] = Field(default_factory=list)
     subject_keywords: List[str] = Field(default_factory=list)
     max_threads_per_run: int = 50
