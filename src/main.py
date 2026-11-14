@@ -66,14 +66,11 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
     if unattended:
         _process_unattended(config, dry_run, limit, verbose)
         return
-    cfg = _load_and_log(config, verbose)
+    cfg = _load_and_log(config, verbose, quiet_console=True)
     if limit is not None and limit < 1:
         raise click.BadParameter("must be positive", param_hint="--limit")
     if limit:
         cfg.email.max_threads_per_run = limit
-
-    if dry_run:
-        click.echo("DRY RUN — no files will be saved and no labels will be applied.")
 
     client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
                          cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
@@ -106,7 +103,7 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
         critical_error = exc
         logging.getLogger(__name__).critical("Critical error", exc_info=True)
     finally:
-        click.echo(error_handler.summary())
+        logging.getLogger(__name__).info(error_handler.summary())
         if not dry_run and (error_handler.failed > 0 or critical_error):
             error_handler.send_notification(critical_error)
 
@@ -326,13 +323,20 @@ def _run(
     logger = logging.getLogger(__name__)
     resolver = resolver or ReceiptResolver(cfg, _approve_discovery,
         vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host)
+    if not unattended:
+        click.echo("Starting email processing (dry-mode)" if dry_run else "Starting email processing")
     threads = processor.get_receipt_threads()
     logger.info("Processing %d thread(s)", len(threads))
+    if not unattended:
+        count = sum(len(thread["messages"]) for thread in threads)
+        click.echo(f"Found {len(threads)} threads / {count} messages")
 
     if not threads:
-        click.echo("No emails found matching the configured criteria.")
+        if unattended:
+            click.echo("No emails found matching the configured criteria.")
         return
 
+    message_number = 0
     for idx, thread in enumerate(threads, 1):
         thread_id = thread["thread_id"]
         messages: list[EmailMessage] = thread["messages"]
@@ -340,14 +344,16 @@ def _run(
 
         try:
             for message in messages:
+                message_number += 1
                 error_handler.scanned += 1
                 subject = message.get_subject()
                 sender = message.get_from()
                 logger.info('Message: "%s" from %s', subject, sender)
-                if dry_run:
+                if dry_run and unattended:
                     click.echo(f"  [match] {subject} — {sender} (matched Gmail search)")
                 message_saved = False
                 message_complete = True
+                result = "Skipped: no receipt found"
 
                 try:
                     # 1. Try standard attachments first
@@ -373,10 +379,13 @@ def _run(
                                         receipt.vendor_name, receipt.filename, receipt.date_source)
 
                             if dry_run:
-                                click.echo(f"  [dry-run] Would save: {receipt.date.year}/{receipt.vendor_name}/{receipt.filename} "
-                                           f"(date from {receipt.date_source}; collision suffix may be added)")
+                                if unattended:
+                                    click.echo(f"  [dry-run] Would save: {receipt.date.year}/{receipt.vendor_name}/{receipt.filename} "
+                                               f"(date from {receipt.date_source}; collision suffix may be added)")
                                 error_handler.record_success()
                                 message_saved = True
+                                if message_complete:
+                                    result = "Would save"
                                 continue
 
                             final_filename = storage.save_receipt(receipt)
@@ -386,23 +395,32 @@ def _run(
                                 error_handler.record_skipped("Duplicate file")
                                 error_handler.duplicates += 1
                                 message_saved = True
+                                if message_complete:
+                                    result = "Skipped: duplicate"
                                 continue
 
                             error_handler.record_success()
                             message_saved = True
+                            if message_complete:
+                                result = "Saved"
 
                         except Exception as exc:
                             message_complete = False
+                            result = f"Failed: {str(exc)[:120] or type(exc).__name__}"
                             error_handler.record_failure(
                                 f"Saving attachment '{attachment.get('name')}'", exc
                             )
                             if error_handler.should_stop():
                                 raise RuntimeError("Circuit breaker: too many consecutive errors")
 
+                    if not unattended and message_saved and message_complete and not dry_run:
+                        processor.mark_message_as_processed(message.id)
+
                 except DiscoveryRequired as exc:
                     if not unattended:
                         click.echo(str(exc), err=True)
                     message_complete = False
+                    result = "Skipped: discovery required"
                     safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(message.id))[:128]
                     address = parseaddr(sender)[1]
                     safe_sender = re.sub(r"[^A-Za-z0-9@._+-]", "", address)[:160] or "unknown sender"
@@ -410,13 +428,20 @@ def _run(
                     continue
                 except Exception as exc:
                     message_complete = False
+                    result = f"Failed: {str(exc)[:120] or type(exc).__name__}"
                     error_handler.record_failure(f'Message "{subject}"', exc)
                     if not cfg.errors.skip_failed_emails:
                         raise
                     if error_handler.should_stop():
                         raise RuntimeError("Circuit breaker: too many consecutive errors")
 
-                if message_saved and message_complete and not dry_run:
+                finally:
+                    if not unattended:
+                        fields = (sender, subject, message.get_date_str(), result)
+                        line = " | ".join(" ".join(str(field).split()) for field in fields)
+                        click.echo(f"{message_number}. {_reverse_hebrew_for_display(line)}")
+
+                if unattended and message_saved and message_complete and not dry_run:
                     processor.mark_message_as_processed(message.id)
 
 
@@ -434,7 +459,12 @@ def _run(
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _load_and_log(config_path: str, verbose: bool) -> AppConfig:
+def _reverse_hebrew_for_display(text: str) -> str:
+    """Reverse Hebrew runs for terminals that render text left to right."""
+    return re.sub(r"[\u0590-\u05ff]+(?: +[\u0590-\u05ff]+)*", lambda match: match.group()[::-1], text)
+
+
+def _load_and_log(config_path: str, verbose: bool, quiet_console: bool = False) -> AppConfig:
     try:
         cfg = load_config(config_path)
         if cfg.vendors.enabled:
@@ -443,7 +473,7 @@ def _load_and_log(config_path: str, verbose: bool) -> AppConfig:
         click.echo(f"Failed to load config: {exc}", err=True)
         sys.exit(1)
 
-    _setup_logging(cfg, verbose)
+    _setup_logging(cfg, verbose, quiet_console)
     from src.secrets.rotation import rotation_notice
     notice = rotation_notice()
     if notice:
@@ -451,14 +481,14 @@ def _load_and_log(config_path: str, verbose: bool) -> AppConfig:
     return cfg
 
 
-def _setup_logging(cfg: AppConfig, verbose: bool) -> None:
+def _setup_logging(cfg: AppConfig, verbose: bool, quiet_console: bool = False) -> None:
     level_name = "DEBUG" if verbose else cfg.logging.level.upper()
     level = getattr(logging, level_name, logging.INFO)
 
     fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     handlers: list[logging.Handler] = []
 
-    if cfg.logging.console:
+    if cfg.logging.console and not quiet_console:
         handlers.append(logging.StreamHandler())
 
     if cfg.logging.file.enabled:
@@ -473,6 +503,8 @@ def _setup_logging(cfg: AppConfig, verbose: bool) -> None:
             )
         )
 
+    if not handlers:
+        handlers.append(logging.NullHandler())
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
 
 
