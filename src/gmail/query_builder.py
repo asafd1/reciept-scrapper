@@ -15,8 +15,9 @@ def build_gmail_query(cfg: AppConfig) -> str:
     Construct the Gmail search query from configuration.
 
     General filters apply together, with OR within each list. Explicitly included
-    labels are an alternative to the general filters, including exclusions.
-    Date, processed-label, and attachment restrictions apply to both branches.
+    labels are an alternative to the general filters. Sender exclusions are
+    applied outside that OR so they restrict both branches. Date, processed-label,
+    and attachment restrictions also apply to the complete query.
     """
     email = cfg.email
     parts: list[str] = []
@@ -37,14 +38,15 @@ def build_gmail_query(cfg: AppConfig) -> str:
         kw_q = " OR ".join(f'subject:"{kw}"' for kw in email.subject_keywords)
         general.append(f"({kw_q})")
 
-    for sender in email.exclude_senders:
-        general.append(f'-from:"{sender}"')
-
     if email.include_labels and general:
         label_q = " OR ".join(f'label:"{lbl}"' for lbl in email.include_labels)
         parts.append(f"(({' '.join(general)}) OR ({label_q}))")
     elif general:
         parts.extend(general)
+
+    # Global exclusions also filter messages admitted by include_labels.
+    for sender in email.exclude_senders:
+        parts.append(f'-from:"{sender}"')
 
     # Date range
     date_parts = build_date_range_query(email.time_range)

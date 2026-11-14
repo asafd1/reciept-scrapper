@@ -246,7 +246,7 @@ and automated notification tests do not contact Resend or read live API keys.
 The general Gmail search uses the configured subject keywords, optional sender
 and label filters, and excluded sender domains. `email.include_labels` adds a
 separate OR branch: messages with those labels are included regardless of subject,
-sender filters, or sender exclusions. The configured date range and processed
+sender filters. Sender exclusions still apply to both branches. The configured date range and processed
 label apply to both branches. Exclusions are sender searches, not general text
 keywords, so a receipt mentioning Reddit or LinkedIn is not excluded solely for
 mentioning them. Matching messages still need a PDF attachment or vendor flow.
