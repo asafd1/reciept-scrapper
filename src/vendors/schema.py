@@ -75,6 +75,7 @@ class Vendor(StrictModel):
     name: str
     display_name: str | None = None  # Folder/filename name; may use flow variables.
     vendor_key: str | None = None  # Optional issuer key for shared invoice platforms.
+    identity_domains: list[str] = Field(default_factory=list)
     document_type: Literal["bill", "invoice", "receipt", "other"] | None = None
     metadata: MetadataRules = Field(default_factory=MetadataRules)
     match: Match
@@ -85,6 +86,9 @@ class Vendor(StrictModel):
 
     @model_validator(mode="after")
     def validate_flow(self):
+        for domain in self.identity_domains:
+            if not re.fullmatch(r'(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}', domain):
+                raise ValueError('Invalid identity domain')
         if self.steps and self.legacy_rule:
             raise ValueError("Specify steps or legacy_rule, exclusively")
         if self.steps:

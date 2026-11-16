@@ -1,5 +1,6 @@
 version: 1
 id: arnona-tel-aviv
+identity_domains: [arnona.tel-aviv.gov.il]
 name: arnona-tel-aviv
 display_name: ארנונה תל אביב
 document_type: bill

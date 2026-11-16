@@ -2,6 +2,7 @@ version: 1
 id: bezeq
 name: בזק
 display_name: בזק
+identity_domains: [bezeq.co.il]
 metadata:
   source: pdf
   issue_date_format: '%d/%m/%Y'

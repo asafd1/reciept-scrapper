@@ -48,6 +48,19 @@ class ErrorHandler:
         self.scanned = 0
         self.duplicates = 0
         self.unresolved = []
+        self.identity_alerts = {}
+
+    def record_identity_alert(self, vendor, sender, subject):
+        key = (vendor, sender)
+        self.identity_alerts.setdefault(key, set()).add(subject)
+        logger.warning('Possible vendor match: %s | %s | %s', vendor, sender, subject)
+
+    def _identity_alert_lines(self):
+        lines = []
+        for (vendor, sender), subjects in sorted(self.identity_alerts.items()):
+            lines.append(f'Possible vendor match: {vendor} | {sender}')
+            lines.extend(f'  Subject: {subject}' for subject in sorted(subjects))
+        return lines
 
     # ------------------------------------------------------------------
     # Recording
@@ -148,6 +161,7 @@ class ErrorHandler:
         for message_id, sender in self.unresolved:
             lines.append(f"Unresolved message {message_id} ({sender}): vendor flow requires review")
             lines.append("  python -m src.main process")
+        lines.extend(self._identity_alert_lines())
         return "\n".join(lines)
 
     def _build_body(self, critical_error: Optional[Exception]) -> str:
@@ -157,6 +171,7 @@ class ErrorHandler:
             lines.append(f"CRITICAL ERROR:\n{critical_error}\n")
             lines.append(f"Stack Trace:\n{traceback.format_exc()}\n---\n")
 
+        lines.extend(self._identity_alert_lines())
         lines += [
             "Summary:",
             f"  Total Processed : {self.total_processed}",

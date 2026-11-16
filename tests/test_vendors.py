@@ -106,6 +106,20 @@ class VendorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             self.registry.match(message())
 
+    def test_iec_sender_aliases_share_vendor_identity(self):
+        registry = VendorRegistry(str(Path(__file__).resolve().parents[1] / "config" / "vendors"))
+        for sender in ("noreplys@iec.co.il", "billing@dpd.iec.co.il"):
+            with self.subTest(sender=sender):
+                vendor = registry.match(message(sender=sender))
+                self.assertEqual((vendor.id, vendor.display_name), ("iec", "חברת החשמל"))
+        self.assertIsNone(registry.match(message(sender="other@iec.co.il")))
+
+    def test_identity_domain_alert_candidates_respect_domain_boundaries(self):
+        registry = VendorRegistry(str(Path(__file__).resolve().parents[1] / "config" / "vendors"))
+        self.assertEqual([v.id for v in registry.identity_candidates(message(sender="other@sub.iec.co.il"))], ["iec"])
+        self.assertEqual(registry.identity_candidates(message(sender="other@fakeiec.co.il")), [])
+        self.assertEqual(registry.identity_candidates(message(sender="outgoing@out.cardcom.co.il")), [])
+
     def test_schema_rejects_code_and_missing_capture(self):
         with self.assertRaises(ValidationError):
             Step(action="evaluate", value="arbitrary code")

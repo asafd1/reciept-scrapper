@@ -321,6 +321,14 @@ organizations. If a matching message has no attachment or usable inline rule,
 the normal approval-based discovery process can add a flow to this config.
 Changes apply to future processing; existing Drive files are not moved.
 
+Vendors may opt in to unmatched-sender alerts with `identity_domains`, a list
+of domains they control. The domain and its subdomains are checked against
+otherwise unmatched messages already selected for processing. Alerts appear
+in logs and configured summary notifications, grouped by vendor and sender.
+They do not change vendor selection or run a download flow. Do not list shared
+receipt-platform domains. This does not expand the Gmail search or revisit
+already processed messages.
+
 The receipt's issue date determines both folder year and filename month. The app
 uses extractor metadata, then vendor metadata rules, then explicitly labelled
 issue dates in the first five PDF pages. It does not use a due date, billing period,

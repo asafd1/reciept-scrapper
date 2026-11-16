@@ -2,6 +2,8 @@ version: 1
 id: iec
 name: Israel Electric Corporation
 display_name: חברת החשמל
+identity_domains: [iec.co.il]
 match:
   senders:
     - '@dpd.iec.co.il'
+    - 'noreplys@iec.co.il'

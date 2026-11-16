@@ -50,6 +50,15 @@ class VendorRegistry:
             raise ValueError("Ambiguous vendor match: " + ", ".join(v.id for v in matches))
         return matches[0] if matches else None
 
+    def identity_candidates(self, message) -> list[Vendor]:
+        address = parseaddr(message.get_from())[1].lower()
+        if '@' not in address:
+            return []
+        domain = address.rsplit('@', 1)[1].rstrip('.')
+        return [vendor for vendor in self.vendors.values() if any(
+            domain == owned.lower() or domain.endswith('.' + owned.lower())
+            for owned in vendor.identity_domains)]
+
     def save(self, vendor: Vendor, previous_id: str | None = None) -> Path:
         """Atomically promote a replay-verified recipe, retaining the previous revision."""
         vendor = Vendor.model_validate(vendor.model_dump())

@@ -402,6 +402,12 @@ def _run(
                 result = "Skipped: no receipt found"
 
                 try:
+                    if cfg.vendors.enabled and resolver.registry:
+                        registry = resolver.registry
+                        if registry.match(message) is None:
+                            for candidate in registry.identity_candidates(message):
+                                error_handler.record_identity_alert(candidate.display_name or candidate.name,
+                                                                    parseaddr(sender)[1], subject)
                     # 1. Try standard attachments first
                     attachments = extract_attachments(message, processor, cfg)
 
