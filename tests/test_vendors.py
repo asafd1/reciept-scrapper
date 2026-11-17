@@ -269,6 +269,48 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(hosts, ["receipts.example.com"])
         self.assertEqual(list(Path(self.temp.name).glob("*.yaml")), [])
 
+    def test_direct_request_redirect_prompts_and_retries_for_replay(self):
+        redirect = Mock(is_redirect=True, headers={"Location": "https://pdf.example.net/receipt"})
+        pdf = Mock(is_redirect=False, headers={"Content-Type": "application/pdf"})
+        pdf.iter_content.return_value = [PDF]
+        for response in (redirect, pdf):
+            response.__enter__ = Mock(return_value=response)
+            response.__exit__ = Mock(return_value=False)
+        approve = Mock(return_value=True)
+        with patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]), \
+             patch("src.vendors.network.requests.Session") as factory:
+            factory.return_value.__enter__.return_value.get.side_effect = [redirect, redirect, pdf, redirect, pdf]
+            vendor, files, path = VendorLearner(self.cfg, self.registry, self.planner()).learn(
+                message(), vendor_id="example", vendor_name="Example", approve_host=approve)
+        approve.assert_called_once_with(unittest.mock.ANY, "pdf.example.net")
+        self.assertIn("pdf.example.net", vendor.allowed_hosts)
+        self.assertEqual(files[0]["data"], PDF)
+        self.assertTrue(path.exists())
+
+    def test_direct_request_denial_never_contacts_new_host_or_saves(self):
+        redirect = Mock(is_redirect=True, headers={"Location": "https://pdf.example.net/receipt"})
+        redirect.__enter__ = Mock(return_value=redirect)
+        redirect.__exit__ = Mock(return_value=False)
+        planner = Mock()
+        planner.next_step.side_effect = [
+            {"step": {"action": "extract", "pattern": r'(https://[^"\s]+)'}},
+            {"step": {"action": "request", "value": "{url}"}},
+            {"step": {"action": "request", "value": "{url}"}},
+            {"stop": "No safe flow"},
+        ]
+        approve = Mock(return_value=False)
+        with patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]), \
+             patch("src.vendors.network.requests.Session") as factory:
+            get = factory.return_value.__enter__.return_value.get
+            get.return_value = redirect
+            with self.assertRaises(ValueError):
+                VendorLearner(self.cfg, self.registry, planner).learn(
+                    message(), vendor_id="example", vendor_name="Example", approve_host=approve)
+        approve.assert_called_once()
+        self.assertEqual(get.call_count, 2)
+        self.assertTrue(all(call.args[0].startswith("https://receipts.example.com/") for call in get.call_args_list))
+        self.assertFalse(list(Path(self.temp.name).glob("*.yaml")))
+
     def test_unobserved_and_private_hosts_cannot_be_approved(self):
         for host, observed in [("invented.example.com", []), ("127.0.0.1", ["127.0.0.1"])]:
             planner, approve, session = Mock(), Mock(return_value=True), Mock()

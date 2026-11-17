@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .codex_planner import CodexPlanner
 from .engine import FlowSession, VendorEngine
 from .schema import Match, Step, Vendor
-from .network import check_url
+from .network import UnapprovedHost, check_url
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,25 @@ class VendorLearner:
                     logger.info("Discovery step: vendor=%s attempt=%d action=%s", identifier, attempt, action)
                     if step.action in {"request", "navigate"} and not re.search(r"\{[A-Za-z_]\w*\}", step.value):
                         raise ValueError("Network steps must use an extracted variable, not a fixed receipt URL")
-                    result = session.execute(step)
+                    approvals = 0
+                    while True:
+                        try:
+                            result = session.execute(step)
+                            break
+                        except UnapprovedHost as exc:
+                            if step.action != "request":
+                                raise
+                            if approvals >= 6:
+                                raise ValueError("Too many host approvals for one request") from exc
+                            host = exc.host
+                            # Validate public reachability before offering an exact-host approval.
+                            check_url("https://" + host, [host])
+                            if host in denied_hosts or not approve_host or not approve_host(message, host):
+                                denied_hosts.add(host)
+                                raise ValueError("Host approval declined or unavailable") from exc
+                            hosts.append(host)
+                            approvals += 1
+                            logger.info("Discovery host approved: host=%s", host)
                     steps.append(step)
                     history.append({"action": step.action, "result": "PDF downloaded" if result else "ok"})
                     page_host = urlsplit(session.page.url).hostname if session.page else None

@@ -8,6 +8,12 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 
+class UnapprovedHost(ValueError):
+    def __init__(self, host: str):
+        self.host = host
+        super().__init__(f"Host is outside approved vendor scope: {host}")
+
+
 def check_url(url: str, allowed_hosts: list[str]) -> str:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -18,7 +24,7 @@ def check_url(url: str, allowed_hosts: list[str]) -> str:
     if not any(host == h.lower() or (
         h.startswith("*.") and host.endswith(h[1:].lower()) and host != h[2:].lower()
     ) for h in allowed_hosts):
-        raise ValueError(f"Host is outside approved vendor scope: {host}")
+        raise UnapprovedHost(host)
     addresses = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError(f"Non-public network address blocked: {host}")
