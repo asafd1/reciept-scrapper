@@ -137,7 +137,7 @@ class DriveOrganizationTests(unittest.TestCase):
         self.responses({"files": []}, {"files": []}, {"files": []}, {"files": []}, {"files": []})
         self.files.create.return_value.execute.side_effect = [{"id": "year"}, {"id": "vendor"}, {"id": "file"}]
         result = self.storage.save_receipt(self.receipt)
-        self.assertEqual(result, "ספק לדוגמה_2025_12.pdf")
+        self.assertEqual(result[0], "ספק לדוגמה_2025_12.pdf")
         calls = self.files.create.call_args_list
         self.assertEqual(calls[0].kwargs["body"]["parents"], ["root"])
         self.assertEqual(calls[0].kwargs["body"]["name"], "2025")
@@ -165,7 +165,7 @@ class DriveOrganizationTests(unittest.TestCase):
             self.responses({"files": [{"name": receipt.filename, "id": "old", "md5Checksum": "different"}]})
             self.files.create.return_value.execute.return_value = {"id": "new"}
             name = self.storage.save_receipt(receipt)
-        self.assertEqual(name, "ספק לדוגמה_2025_12_INV-456.pdf")
+        self.assertEqual(name[0], "ספק לדוגמה_2025_12_INV-456.pdf")
 
     def test_legacy_identical_file_with_different_name_is_not_duplicated(self):
         with patch.object(self.storage, "find_duplicate", return_value=False), patch.object(

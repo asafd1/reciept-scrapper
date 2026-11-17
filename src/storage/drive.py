@@ -105,8 +105,8 @@ class DriveStorage:
         result = self.client.drive.files().list(q=query, fields="files(id)", pageSize=1).execute()
         return bool(result.get("files"))
 
-    def save_receipt(self, receipt: Receipt) -> str | None:
-        """Return the saved filename, or None for a confirmed duplicate."""
+    def save_receipt(self, receipt: Receipt) -> tuple[str, str] | None:
+        """Return filename and file ID, or None for a confirmed duplicate."""
         if self.cfg.processing.duplicate_check and self.find_duplicate(receipt):
             return None
         folder_id = self.get_or_create_vendor_folder(receipt.date.year, receipt.vendor_name, receipt.vendor_key)
@@ -117,9 +117,9 @@ class DriveStorage:
             if any(item.get("md5Checksum") == md5 for item in existing):
                 return None
         filename = self.choose_filename(receipt, {item["name"] for item in existing})
-        self.save_file(folder_id, filename, receipt.data, receipt.content_type,
-                       properties=receipt.properties(self.cfg.drive.base_folder_id))
-        return filename
+        file_id = self.save_file(folder_id, filename, receipt.data, receipt.content_type,
+                                 properties=receipt.properties(self.cfg.drive.base_folder_id))
+        return filename, file_id
 
     @staticmethod
     def choose_filename(receipt: Receipt, existing_names: set[str]) -> str:

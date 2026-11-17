@@ -28,6 +28,7 @@ from src.extractors.attachment import extract_attachments
 from src.storage.drive import DriveStorage
 from src.errors.handler import ErrorHandler
 from src.receipts import prepare_receipt
+from src.utils.date_utils import build_date_range_query
 from src.vendors.discovery import discovery_hosts
 from src.vendors.registry import VendorRegistry
 from src.vendors.schema import Match, Vendor
@@ -336,6 +337,8 @@ def _run(
         vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host)
     if not unattended:
         click.echo("Starting email processing (dry-mode)" if dry_run else "Starting email processing")
+    error_handler.date_parts = build_date_range_query(cfg.email.time_range)
+    processor.date_parts = error_handler.date_parts
     threads = processor.get_receipt_threads()
     candidates = []
     if not unattended and config_path and sys.stdin.isatty():
@@ -440,9 +443,9 @@ def _run(
                                     result = "Would save"
                                 continue
 
-                            final_filename = storage.save_receipt(receipt)
+                            saved_file = storage.save_receipt(receipt)
 
-                            if not final_filename:
+                            if not saved_file:
                                 logger.info("Skipping duplicate source or content: %s", receipt.filename)
                                 error_handler.record_skipped("Duplicate file")
                                 error_handler.duplicates += 1
@@ -451,6 +454,10 @@ def _run(
                                     result = "Skipped: duplicate"
                                 continue
 
+                            filename, file_id = saved_file
+                            error_handler.saved.append((sender, subject, message.get_received_date(),
+                                                        (vendor.display_name or "") if vendor else "",
+                                                        filename, file_id))
                             error_handler.record_success()
                             message_saved = True
                             if message_complete:
@@ -473,10 +480,7 @@ def _run(
                         click.echo(str(exc), err=True)
                     message_complete = False
                     result = "Skipped: discovery required"
-                    safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(message.id))[:128]
-                    address = parseaddr(sender)[1]
-                    safe_sender = re.sub(r"[^A-Za-z0-9@._+-]", "", address)[:160] or "unknown sender"
-                    error_handler.unresolved.append((safe_id, safe_sender))
+                    error_handler.unresolved.append((message.id, sender, subject, message.get_received_date()))
                     continue
                 except Exception as exc:
                     message_complete = False

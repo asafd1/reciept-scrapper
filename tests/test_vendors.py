@@ -407,6 +407,7 @@ class VendorTests(unittest.TestCase):
     def test_mixed_thread_only_successful_message_is_marked(self):
         processor, storage, resolver = Mock(), Mock(), Mock()
         processor.get_receipt_threads.return_value = [{"thread_id": "t1", "messages": [message(), message("m2")]}]
+        storage.save_receipt.return_value = ("receipt.pdf", "file-id")
         resolver.resolve.side_effect = [[{"name": "receipt.pdf", "data": PDF, "content_type": "application/pdf"}], []]
         with patch("src.main.extract_attachments", return_value=[]):
             _run(processor, storage, ErrorHandler(self.cfg), self.cfg, False, resolver)

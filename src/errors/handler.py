@@ -3,6 +3,7 @@ Error tracking and notifications — port of ErrorHandler.gs.
 """
 from __future__ import annotations
 
+import html
 import logging
 import traceback
 from dataclasses import dataclass, field
@@ -48,6 +49,8 @@ class ErrorHandler:
         self.scanned = 0
         self.duplicates = 0
         self.unresolved = []
+        self.saved = []
+        self.date_parts = None
         self.identity_alerts = {}
 
     def record_identity_alert(self, vendor, sender, subject):
@@ -133,9 +136,12 @@ class ErrorHandler:
             else f"Receipt Scraper: Processing Complete ({self.failed} errors)"
         )
         body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
+        body = f"Gmail date filters: {self._range_text()}\n\n" + body
+        html_body = self._details_html(body)
+        body += self._details_text()
 
         try:
-            self._send_email(recipient, subject, body)
+            self._send_email(recipient, subject, body, html_body)
             logger.info("[ErrorHandler] Notification accepted by Resend for %s", recipient)
             return True
         except NotificationError as exc:
@@ -158,7 +164,7 @@ class ErrorHandler:
             lines.append(f"Stopped during {phase}.")
         if critical_error or self.failed:
             lines.append("An operational failure occurred; inspect service logs.")
-        for message_id, sender in self.unresolved:
+        for message_id, sender, *_ in self.unresolved:
             lines.append(f"Unresolved message {message_id} ({sender}): vendor flow requires review")
             lines.append("  python -m src.main process")
         lines.extend(self._identity_alert_lines())
@@ -174,6 +180,8 @@ class ErrorHandler:
         lines.extend(self._identity_alert_lines())
         lines += [
             "Summary:",
+            f"  Emails scanned  : {self.scanned}",
+            f"  Duplicates      : {self.duplicates}",
             f"  Total Processed : {self.total_processed}",
             f"  Successful      : {self.successful}",
             f"  Failed          : {self.failed}",
@@ -200,7 +208,48 @@ class ErrorHandler:
         ]
         return "\n".join(lines)
 
-    def _send_email(self, recipient: str, subject: str, body: str) -> None:
+    def _range_text(self) -> str:
+        if self.date_parts is None:
+            return "Unavailable (search not started)"
+        return " ".join(self.date_parts) if self.date_parts else "All dates (no date filter)"
+
+    def _details_text(self) -> str:
+        lines = []
+        if self.saved:
+            lines.append("\nSaved:")
+            for sender, subject, received, vendor, filename, file_id in self.saved:
+                lines.append(f"  {sender} | {subject} | {received} | {vendor or '?'} | {filename}: https://drive.google.com/file/d/{file_id}/view")
+        if self.unresolved:
+            lines.append("\nDiscovery needed:")
+            for message_id, sender, subject, received in self.unresolved:
+                lines.append(f"  {sender} | {subject} | {received} | {message_id}")
+        return "\n".join(lines)
+
+    def _details_html(self, text: str) -> str:
+        # Render the summary separately so the optional sections are real tables.
+        result = [f"<html><body><pre>{html.escape(text)}</pre>"]
+        def table(title, headers, rows):
+            result.append(f"<h2>{title}</h2><table border=\"1\" cellpadding=\"5\" cellspacing=\"0\"><thead><tr>")
+            result.extend(f"<th>{html.escape(h)}</th>" for h in headers)
+            result.append("</tr></thead><tbody>")
+            for row in rows:
+                result.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>")
+            result.append("</tbody></table>")
+        if self.saved:
+            rows = []
+            for sender, subject, received, vendor, filename, file_id in self.saved:
+                url = "https://drive.google.com/file/d/" + str(file_id) + "/view"
+                rows.append([html.escape(str(v)) for v in (sender, subject, received, vendor or "?")] +
+                            [f'<a href="{html.escape(url, quote=True)}">{html.escape(str(filename))}</a>'])
+            table("Saved", ("Sender", "Subject", "Received date", "Vendor", "Saved file"), rows)
+        if self.unresolved:
+            rows = [[html.escape(str(v)) for v in (sender, subject, received, message_id)]
+                    for message_id, sender, subject, received in self.unresolved]
+            table("Discovery needed", ("Sender", "Subject", "Received date", "Message ID"), rows)
+        result.append("</body></html>")
+        return "".join(result)
+
+    def _send_email(self, recipient: str, subject: str, body: str, html_body: str) -> None:
         settings = self.cfg.errors.resend
         sender = settings.from_email.strip()
         if not sender:
@@ -219,7 +268,7 @@ class ErrorHandler:
             with requests.post(
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"from": sender, "to": [recipient], "subject": subject, "text": body},
+                json={"from": sender, "to": [recipient], "subject": subject, "text": body, "html": html_body},
                 timeout=settings.timeout, allow_redirects=False,
             ) as response:
                 if not 200 <= response.status_code < 300:

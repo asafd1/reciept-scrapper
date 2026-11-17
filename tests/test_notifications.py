@@ -49,6 +49,40 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("accepted by Resend", " ".join(logs.output))
         self.assertNotIn("re_test-secret", " ".join(logs.output))
 
+    def test_optional_tables_escape_fields_and_include_links(self):
+        self.handler.date_parts = ["after:2026/01/01", "before:2026/02/01"]
+        self.handler.scanned, self.handler.duplicates = 2, 1
+        self.handler.saved = [("A <a@example.com>", "Invoice <script>", "date", "", "one.pdf", "file1"),
+                              ("A", "Invoice", "date", "Vendor", "two.pdf", "file2")]
+        self.handler.unresolved = [("msg1", "B", "Needs & review", "date")]
+        self.handler.send_notification()
+        payload = self.http.call_args.kwargs["json"]
+        self.assertIn("after:2026/01/01 before:2026/02/01", payload["text"])
+        self.assertIn("Duplicates      : 1", payload["text"])
+        self.assertIn("Emails scanned  : 2", payload["text"])
+        self.assertIn("file1/view", payload["html"])
+        self.assertIn("file2/view", payload["html"])
+        self.assertIn("Invoice &lt;script&gt;", payload["html"])
+        self.assertIn("Needs &amp; review", payload["html"])
+        self.assertIn("msg1", payload["html"])
+        self.assertEqual(payload["html"].count("<table"), 2)
+
+    def test_unattended_html_keeps_all_counts(self):
+        self.handler.successful = 3
+        self.handler.duplicates = 2
+        self.handler.send_notification(unattended=True)
+        body = self.http.call_args.kwargs["json"]["html"]
+        self.assertIn("Saved: 3", body)
+        self.assertIn("Duplicates: 2", body)
+        self.assertIn("Failed: 2", body)
+
+    def test_empty_tables_are_omitted(self):
+        self.handler.date_parts = []
+        self.handler.send_notification()
+        payload = self.http.call_args.kwargs["json"]
+        self.assertIn("All dates", payload["text"])
+        self.assertNotIn("<table", payload["html"])
+
     def test_critical_failure_subject_and_details_are_preserved(self):
         self.handler.send_notification(RuntimeError("Drive unavailable"))
         payload = self.http.call_args.kwargs["json"]

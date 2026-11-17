@@ -10,7 +10,7 @@ from src.utils.date_utils import build_date_range_query
 logger = logging.getLogger(__name__)
 
 
-def build_gmail_query(cfg: AppConfig, review: bool = False) -> str:
+def build_gmail_query(cfg: AppConfig, review: bool = False, date_parts: list[str] | None = None) -> str:
     """
     Construct the Gmail search query from configuration.
 
@@ -53,7 +53,8 @@ def build_gmail_query(cfg: AppConfig, review: bool = False) -> str:
         parts.append('from:"__no_approved_sender__"')
 
     # Date range
-    date_parts = build_date_range_query(email.time_range)
+    if date_parts is None:
+        date_parts = build_date_range_query(email.time_range)
     if date_parts:
         parts.extend(date_parts)
         logger.debug("Date range filters: %s", date_parts)

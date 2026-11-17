@@ -241,6 +241,11 @@ the email, not confirmed delivery. Sending is not automatically retried after an
 uncertain response. Dry runs do not send notifications. Configuration validation
 and automated notification tests do not contact Resend or read live API keys.
 
+Summaries include Gmail date filters, scanned messages, saved files, duplicates,
+and failures. When applicable, tables list saved files with Drive links and messages
+that need discovery. Received dates use Gmail timestamps in UTC when available;
+otherwise the email Date header is shown. Date filters are reported as used.
+
 ### Processing commands
 
 The Gmail search uses the configured subject keywords and label filters. Only

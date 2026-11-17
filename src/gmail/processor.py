@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import logging
+from datetime import datetime, timezone
 from email import message_from_bytes
 from email.header import decode_header
 from email.utils import parseaddr
@@ -49,6 +50,7 @@ class EmailMessage:
     def __init__(self, raw: dict):
         self.id: str = raw["id"]
         self.thread_id: str = raw.get("threadId", "")
+        self._internal_date = raw.get("internalDate")
         self._headers: dict[str, str] = self._parse_headers(raw)
         self._parts: list[dict] = self._collect_parts(raw.get("payload", {}))
         self._payload: dict = raw.get("payload", {})
@@ -72,6 +74,12 @@ class EmailMessage:
 
     def get_date_str(self) -> str:
         return self._headers.get("date", "")
+
+    def get_received_date(self) -> str:
+        try:
+            return datetime.fromtimestamp(int(self._internal_date) / 1000, timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return self.get_date_str() or "Unknown"
 
     @staticmethod
     def _decode_header_value(value: str) -> str:
@@ -132,6 +140,7 @@ class EmailProcessor:
         self.client = client
         self.cfg = cfg
         self.strict_errors = False
+        self.date_parts = None
 
     def get_receipt_threads(self, review: bool = False) -> list[dict]:
         """
@@ -140,7 +149,7 @@ class EmailProcessor:
         """
         if not review and not self.cfg.email.include_senders:
             return []
-        query = build_gmail_query(self.cfg, review=review)
+        query = build_gmail_query(self.cfg, review=review, date_parts=self.date_parts)
         logger.info("Gmail query: %s", query)
 
         try:
