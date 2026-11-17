@@ -10,6 +10,7 @@ config/credentials.json
 .env.*
 !.env.example
 # Machine-specific configuration (sanitized examples are tracked)
+/AGENTS_LOCAL.md
 /config/config.yaml
 /config/bws.json
 /config/bws-google-auth.json
