@@ -209,7 +209,7 @@ def replace_linux_token(replacement, expires_on, app_config):
 
 def rotation_command():
     if sys.platform.startswith("linux"):
-        return "sudo /opt/receipt-scraper/.venv/bin/python -m src.secrets rotate-token"
+        return "cd /opt/receipt-scraper && sudo .venv/bin/python -m src.secrets rotate-token"
     return r".\.venv\Scripts\python.exe -m src.secrets rotate-token"
 
 

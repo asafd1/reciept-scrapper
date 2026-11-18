@@ -113,6 +113,15 @@ class RotationTests(unittest.TestCase):
                     else:
                         self.assertIn(str(level), notice)
 
+    def test_linux_warning_includes_working_directory(self):
+        with patch("src.secrets.rotation.sys.platform", "linux"), patch(
+            "src.secrets.rotation.recorded_expiry", return_value=None
+        ):
+            self.assertIn(
+                "Run: cd /opt/receipt-scraper && sudo .venv/bin/python -m src.secrets rotate-token",
+                rotation_notice(),
+            )
+
     @patch("src.secrets.rotation._write_status")
     @patch("src.secrets.rotation._verify_linux", side_effect=[None, ConnectionCheckError("denied")])
     def test_linux_post_install_failure_restores_previous(self, verify, status):
