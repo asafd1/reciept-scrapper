@@ -113,47 +113,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Set-BwsCredent
 
 ### Rotating the runtime BWS token
 
-Rotation uses a new token created in the Bitwarden UI for the existing read-only
-runtime machine account. A practical schedule for this local app is a 90-day
-expiration with replacement after 75 days. These are project recommendations.
-A token set to Never can also be replaced through the same command, which records
-a 90-day rotation date.
-
-1. Open the runtime machine account's **Access tokens** tab and create a new token.
-   Give it a recognizable name and choose its expiration. Keep the previous token
-   active while verifying the replacement.
-2. In an interactive PowerShell terminal, run the following command and paste the
-   new token into its hidden prompt:
-
-   ```powershell
-   .\.venv\Scripts\python.exe -m src.secrets rotate-token
-   ```
-
-   Enter the expiration date selected in Bitwarden, or leave the date blank for
-   Never. The entered date records a local reminder schedule. The Bitwarden UI
-   controls the token's actual expiration.
-3. Wait for **Replacement verified and active in Windows Credential Manager**.
-   Then revoke the previous token in Bitwarden and restart running app processes.
-
-The command stages the candidate in a separate Windows Credential Manager entry,
-checks access to both Google secrets and the enabled notification key, promotes
-the candidate, and verifies it again in a fresh process. Failure or cancellation
-during promotion restores the previous local token. The candidate entry is
-removed after the attempt. Server-side creation and revocation remain manual.
-
-Dates are saved in the ignored `config/bws-token-status.json` file. It contains
-verification and schedule dates. Token values stay in Windows Credential Manager
-and process memory. Check the schedule at any time:
+Create a replacement token in Bitwarden for the existing read-only machine account and select a future expiry. Keep the old token active. On Windows, run in an interactive PowerShell terminal:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.secrets token-status
+.\.venv\Scripts\python.exe -m src.secrets rotate-token
 ```
 
-Normal app startup logs a warning once the recorded rotation date is due. For a
-90-day token, the default rotation date provides a 15-day renewal window. BWS
-SDK sessions are reused in memory during a run. Each SDK request has a hard
-30-second timeout through an isolated worker process, and a timed-out worker is
-terminated. SDK sessions are discarded when the app exits.
+Paste the token at the hidden prompt and enter the expiry date selected in Bitwarden. Once verification succeeds, revoke the old token and restart running app processes. The command stages and verifies the replacement, verifies it again after installation, and restores the old credential on failure. It checks both Google secrets and the notification key when enabled.
+
+Windows stores the token in Credential Manager and records the entered expiry, installation date, and verification time in the ignored `config/bws-token-status.json`. Check it with `python -m src.secrets token-status`. The recorded expiry is manually entered; authentication does not validate the date. Startup warns at 14, 7, and 1 day and after expiry. Missing or invalid metadata also produces a warning. Recorded expiry never prevents processing. Unattended warnings appear in the normal summary email. There are no reminders while the application is not running, and email after BWS authentication fails is not guaranteed because the notification key is also stored in BWS. See [Linux deployment](docs/LINUX_DEPLOYMENT.md) for Linux rotation.
 
 Bitwarden states that existing authenticated sessions may continue for up to an
 hour after token revocation. Restarting app processes drops their in-memory

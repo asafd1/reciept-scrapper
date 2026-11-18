@@ -52,6 +52,7 @@ class ErrorHandler:
         self.saved = []
         self.date_parts = None
         self.identity_alerts = {}
+        self.warnings = []
 
     def record_identity_alert(self, vendor, sender, subject):
         key = (vendor, sender)
@@ -167,6 +168,7 @@ class ErrorHandler:
         for message_id, sender, *_ in self.unresolved:
             lines.append(f"Unresolved message {message_id} ({sender}): vendor flow requires review")
             lines.append("  python -m src.main process")
+        lines.extend(self.warnings)
         lines.extend(self._identity_alert_lines())
         return "\n".join(lines)
 

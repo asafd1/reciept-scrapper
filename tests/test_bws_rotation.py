@@ -33,17 +33,17 @@ class RotationTests(unittest.TestCase):
     @patch("src.secrets.rotation._write_status")
     @patch("src.secrets.rotation._verify_fresh")
     def test_success_verifies_candidate_and_promoted_token_then_removes_candidate(self, verify, status):
-        replace_runtime_token(self.credentials, "new-test-token", None, Path("config.yaml"))
+        replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), Path("config.yaml"))
         self.assertEqual(verify.call_args_list, [call("candidate", Path("config.yaml")), call("runtime", Path("config.yaml"))])
         self.assertEqual(self.credentials.get_password(CREDENTIAL_TARGET, "runtime"), "new-test-token")
         self.assertNotIn((CANDIDATE_TARGET, "candidate"), self.credentials.values)
-        status.assert_called_once_with(None)
+        status.assert_called_once_with(date.today() + timedelta(days=90))
 
     @patch("src.secrets.rotation._write_status")
     @patch("src.secrets.rotation._verify_fresh", side_effect=ConnectionCheckError("Denied"))
     def test_rejected_candidate_preserves_original(self, verify, status):
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "old-test-token"})
         status.assert_not_called()
 
@@ -51,7 +51,7 @@ class RotationTests(unittest.TestCase):
     @patch("src.secrets.rotation._verify_fresh", side_effect=[None, ConnectionCheckError("Denied")])
     def test_failed_post_switch_verification_restores_original(self, verify, status):
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "old-test-token"})
         status.assert_not_called()
 
@@ -59,7 +59,7 @@ class RotationTests(unittest.TestCase):
     @patch("src.secrets.rotation._verify_fresh", side_effect=[None, KeyboardInterrupt()])
     def test_cancelled_post_switch_check_restores_original(self, verify, status):
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "old-test-token"})
         status.assert_not_called()
 
@@ -67,14 +67,14 @@ class RotationTests(unittest.TestCase):
     @patch("src.secrets.rotation._verify_fresh")
     def test_metadata_failure_rolls_back_active_token(self, verify, status):
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "old-test-token"})
 
     @patch("src.secrets.rotation._verify_fresh")
     def test_external_credential_change_is_preserved(self, verify):
         verify.side_effect = lambda *args: self.credentials.set_password(CREDENTIAL_TARGET, "runtime", "external-test-token")
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "external-test-token"})
 
     @patch("src.secrets.rotation._write_status")
@@ -85,7 +85,7 @@ class RotationTests(unittest.TestCase):
                 self.credentials.set_password(CREDENTIAL_TARGET, "runtime", "external-test-token")
         verify.side_effect = check
         with self.assertRaises(ConnectionCheckError):
-            replace_runtime_token(self.credentials, "new-test-token", None, "config.yaml")
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
         self.assertEqual(self.credentials.values, {(CREDENTIAL_TARGET, "runtime"): "external-test-token"})
         status.assert_not_called()
 
@@ -95,15 +95,36 @@ class RotationTests(unittest.TestCase):
             with patch("src.secrets.rotation.STATUS_FILE", status_file):
                 _write_status(date.today() + timedelta(days=90))
                 status = json.loads(status_file.read_text())
-            self.assertEqual(status["rotate_on"], (date.today() + timedelta(days=75)).isoformat())
-            self.assertEqual(set(status), {"verified_at", "expires_on", "rotate_on"})
+            self.assertEqual(status["installed_on"], date.today().isoformat())
+            self.assertEqual(set(status), {"verified_at", "expires_on", "installed_on"})
 
-    def test_recorded_due_date_produces_startup_reminder(self):
+    def test_warning_boundaries_and_invalid_metadata(self):
         with TemporaryDirectory() as temporary:
             status_file = Path(temporary) / "status.json"
-            status_file.write_text(json.dumps({"rotate_on": date.today().isoformat(), "expires_on": None}))
             with patch("src.secrets.rotation.STATUS_FILE", status_file):
-                self.assertIn("rotate-token", rotation_notice())
+                self.assertIn("missing or invalid", rotation_notice())
+                status_file.write_text("bad json")
+                self.assertIn("missing or invalid", rotation_notice())
+                for days, level in [(15, None), (14, 14), (8, 14), (7, 7), (2, 7), (1, 1), (0, 1), (-1, "passed")]:
+                    _write_status(date.today() + timedelta(days=days))
+                    notice = rotation_notice()
+                    if level is None:
+                        self.assertIsNone(notice)
+                    else:
+                        self.assertIn(str(level), notice)
+
+    @patch("src.secrets.rotation._write_status")
+    @patch("src.secrets.rotation._verify_linux", side_effect=[None, ConnectionCheckError("denied")])
+    def test_linux_post_install_failure_restores_previous(self, verify, status):
+        from src.secrets.rotation import replace_linux_token
+        with TemporaryDirectory() as temporary:
+            source = Path(temporary) / "token"
+            source.write_text("old-token")
+            with patch("src.secrets.rotation.LINUX_CREDENTIAL", source):
+                with self.assertRaises(ConnectionCheckError):
+                    replace_linux_token("new-token", date.today() + timedelta(days=30), "config.yaml")
+            self.assertEqual(source.read_text(), "old-token")
+            status.assert_not_called()
 
 
 class WorkerTimeoutTests(unittest.TestCase):

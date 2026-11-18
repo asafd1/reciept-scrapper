@@ -68,6 +68,11 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
         _process_unattended(config, dry_run, limit, verbose)
         return
     cfg = _load_and_log(config, verbose, quiet_console=True)
+    from src.secrets.rotation import rotation_notice
+    notice = rotation_notice()
+    if notice:
+        click.echo(notice)
+        logging.getLogger(__name__).warning(notice)
     if limit is not None and limit < 1:
         raise click.BadParameter("must be positive", param_hint="--limit")
     if limit:
@@ -81,7 +86,13 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
         click.echo("Google authorization could not be refreshed. Run: python -m src.main authorize-google", err=True)
         sys.exit(1)
     except (FileNotFoundError, ConnectionCheckError) as exc:
-        click.echo(f"Error: {exc}", err=True)
+        from src.secrets.rotation import recorded_expiry, rotation_command
+        expiry = recorded_expiry()
+        diagnostic = f"Error: {exc} Recorded expiry: {expiry.isoformat() if expiry else 'unavailable'}. Run: {rotation_command()}"
+        click.echo(diagnostic, err=True)
+        logging.getLogger(__name__).error(diagnostic)
+        if not dry_run and not ErrorHandler(cfg).send_notification(ConnectionCheckError(diagnostic)):
+            logging.getLogger(__name__).error("Startup failure notification delivery failed or is not configured")
         sys.exit(1)
 
     storage = DriveStorage(client, cfg)
@@ -122,6 +133,11 @@ def _process_unattended(config, dry_run, limit, verbose):
         cfg = load_config(config)
         handler = ErrorHandler(cfg)
         _setup_logging(cfg, verbose)
+        from src.secrets.rotation import rotation_notice
+        notice = rotation_notice()
+        if notice:
+            handler.warnings.append(notice)
+            logging.getLogger(__name__).warning(notice)
         if limit is not None:
             cfg.email.max_threads_per_run = limit
         if cfg.vendors.enabled:
@@ -139,6 +155,15 @@ def _process_unattended(config, dry_run, limit, verbose):
         resolver = ReceiptResolver(cfg, None, allow_discovery=False)
         phase = "message processing"
         _run(processor, storage, handler, cfg, dry_run, resolver, unattended=True)
+    except ConnectionCheckError as exc:
+        from src.secrets.rotation import recorded_expiry, rotation_command
+        expiry = recorded_expiry()
+        diagnostic = f"{exc} Recorded expiry: {expiry.isoformat() if expiry else 'unavailable'}. Run: {rotation_command()}"
+        logging.getLogger(__name__).error("%s", diagnostic)
+        click.echo(diagnostic, err=True)
+        if handler is not None:
+            handler.warnings.append(diagnostic)
+        critical = RuntimeError(phase)
     except Exception:
         critical = RuntimeError(phase)
         logging.getLogger(__name__).error("Unattended run stopped during %s; details withheld", phase)
@@ -534,10 +559,6 @@ def _load_and_log(config_path: str, verbose: bool, quiet_console: bool = False) 
         sys.exit(1)
 
     _setup_logging(cfg, verbose, quiet_console)
-    from src.secrets.rotation import rotation_notice
-    notice = rotation_notice()
-    if notice:
-        logging.getLogger(__name__).warning(notice)
     return cfg
 
 

@@ -112,7 +112,14 @@ sudo -u receipt-scraper .venv/bin/python -m playwright --version
 
    Confirm both Gmail and Drive report success. The normal service uses the same `LoadCredential` mechanism: systemd supplies a private credential file and its `CREDENTIALS_DIRECTORY` environment variable is inherited by the BWS worker. Follow the dry-run and supervised live-run checks below to verify Resend and processing separately.
 
-For rotation, create a new read-only Linux token, repeat steps 2–4, and revoke the **old Linux token** only after the replacement is verified. Do not revoke a token still used by Windows. A running service retains its existing credential; each new systemd start receives the replacement. Starting or restarting the normal oneshot service performs a real processing run, so use the temporary authentication check above when you only intend to test the token.
+For rotation, create a new read-only Linux token with a future expiry and keep the old token active. From `/opt/receipt-scraper`, run:
+
+```bash
+sudo /opt/receipt-scraper/.venv/bin/python -m src.secrets rotate-token
+```
+
+Enter the token at the hidden prompt and the expiry selected in Bitwarden. The command stages the credential in a root-only file, checks it using a fresh systemd invocation, atomically installs it, and checks the installed credential in another fresh invocation without processing receipts or sending email. It restores the previous credential on failure. After success, revoke only the old Linux token; do not revoke one still used by Windows. Running services retain their existing credential snapshot until restarted. The root-owned credential source is `/etc/receipt-scraper/bws-token`; the non-secret recorded dates are in `/var/lib/receipt-scraper/bws-token-status.json` and must be readable by the service. A manually entered date is not verified by authentication. Startup warnings occur within 14 days or when metadata is missing; no reminders are sent while the app is stopped, and email cannot be guaranteed if BWS access fails.
+
 
 The service is a oneshot; systemd does not start another instance of the same unit while it is active. The persistent daily timer catches up after downtime. Monitor failed service exits with the host's independent monitoring. If the unit files change later, install the updated files in `/etc/systemd/system/` and run `sudo systemctl daemon-reload`.
 

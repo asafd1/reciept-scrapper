@@ -54,6 +54,19 @@ class UnattendedTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         notify.assert_called_once()
 
+    def test_warning_reaches_unattended_summary(self):
+        with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient'), patch('src.main.DriveStorage') as drive, patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'), patch('src.secrets.rotation.rotation_notice', return_value='expiry warning'), patch.object(ErrorHandler, 'send_notification', autospec=True, return_value=True) as notify:
+            drive.return_value.validate.return_value = True
+            result = CliRunner().invoke(cli, ['process', '--unattended'])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn('expiry warning', notify.call_args.args[0]._unattended_body(None))
+
+    def test_interactive_warning_reaches_stdout(self):
+        with patch('src.main._load_and_log', return_value=self.cfg), patch('src.secrets.rotation.rotation_notice', return_value='expiry warning'), patch('src.main.GmailClient'), patch('src.main.DriveStorage'), patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'):
+            result = CliRunner().invoke(cli, ['process', '--dry-run'])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn('expiry warning', result.output)
+
     def test_linux_credential_and_missing_credential(self):
         with patch('src.secrets.connection.sys.platform', 'linux'), patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': self.tmp.name}):
             with self.assertRaises(ConnectionCheckError):

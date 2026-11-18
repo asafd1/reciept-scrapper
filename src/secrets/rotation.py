@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import getpass
 import json
+import os
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -12,11 +14,23 @@ from .connection import (
     ConnectionCheckError, DEFAULT_CONFIG,
 )
 
-STATUS_FILE = DEFAULT_CONFIG.with_name("bws-token-status.json")
+STATUS_FILE = (Path("/var/lib/receipt-scraper/bws-token-status.json") if sys.platform.startswith("linux")
+               else DEFAULT_CONFIG.with_name("bws-token-status.json"))
+LINUX_CREDENTIAL = Path("/etc/receipt-scraper/bws-token")
 
 
 @contextmanager
 def _rotation_lock():
+    if sys.platform.startswith("linux"):
+        import fcntl
+        lock_path = LINUX_CREDENTIAL.with_name(".bws-rotation.lock")
+        try:
+            with lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                yield
+        except BlockingIOError:
+            raise ConnectionCheckError("Another BWS rotation is running.") from None
+        return
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -70,18 +84,19 @@ def _verify_fresh(account, app_config):
 
 
 def _write_status(expires_on):
-    today = date.today()
-    rotate_on = today + timedelta(days=90)
-    if expires_on:
-        rotate_on = max(today, min(today + timedelta(days=75), expires_on - timedelta(days=15)))
     status = {
+        "installed_on": date.today().isoformat(),
         "verified_at": datetime.now(timezone.utc).isoformat(),
-        "expires_on": expires_on.isoformat() if expires_on else None,
-        "rotate_on": rotate_on.isoformat(),
+        "expires_on": expires_on.isoformat(),
     }
+    STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform.startswith("linux"):
+        STATUS_FILE.parent.chmod(0o755)
     temporary = STATUS_FILE.with_suffix(".tmp")
     try:
         temporary.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+        if sys.platform.startswith("linux"):
+            temporary.chmod(0o644)
         temporary.replace(STATUS_FILE)
     finally:
         temporary.unlink(missing_ok=True)
@@ -89,6 +104,8 @@ def _write_status(expires_on):
 
 def replace_runtime_token(backend, replacement, expires_on, app_config):
     """The caller holds the rotation lock. Both token values stay in memory/CredMan."""
+    if not isinstance(expires_on, date) or expires_on <= date.today():
+        raise ConnectionCheckError("Enter a future recorded expiry date.")
     previous = backend.get_password(CREDENTIAL_TARGET, CREDENTIAL_ACCOUNT)
     if not previous:
         raise ConnectionCheckError("The existing runtime credential is missing. Configure it before rotation.")
@@ -127,50 +144,134 @@ def replace_runtime_token(backend, replacement, expires_on, app_config):
                 raise ConnectionCheckError("Candidate credential cleanup failed. Inspect runtime status and remove receipt-scraper/bws/local/candidate in Windows Credential Manager.") from None
 
 
+def _verify_linux(source, app_config):
+    # A new systemd invocation receives a fresh credential snapshot.
+    command = ["systemd-run", "--quiet", "--wait", "--collect", "--pipe",
+               "--uid=receipt-scraper", "--gid=receipt-scraper",
+               "--property=WorkingDirectory=" + str(DEFAULT_CONFIG.parent.parent),
+               "--property=LoadCredential=bws-token:" + str(source),
+               sys.executable, "-m", "src.secrets", "_check-runtime",
+               "--app-config", str(Path(app_config).resolve())]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if result.returncode or json.loads(result.stdout).get("runtime_access_valid") is not True:
+            raise ValueError
+    except Exception:
+        raise ConnectionCheckError("Replacement verification failed in a fresh systemd invocation.") from None
+
+
+def replace_linux_token(replacement, expires_on, app_config):
+    if not isinstance(expires_on, date) or expires_on <= date.today():
+        raise ConnectionCheckError("Enter a future recorded expiry date.")
+    if not replacement.strip() or any(c.isspace() for c in replacement):
+        raise ConnectionCheckError("Provide a valid replacement token.")
+    source = LINUX_CREDENTIAL
+    try:
+        previous = source.read_bytes()
+    except OSError:
+        raise ConnectionCheckError("Existing Linux credential is inaccessible; run rotation as root.") from None
+    if replacement.encode() == previous.strip():
+        raise ConnectionCheckError("Provide a newly created replacement token.")
+    candidate = None
+    promoted = False
+    try:
+        fd, name = tempfile.mkstemp(prefix=".bws-candidate-", dir=source.parent)
+        candidate = Path(name)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(replacement.encode())
+            handle.flush()
+            os.fsync(handle.fileno())
+        _verify_linux(candidate, app_config)
+        if source.read_bytes() != previous:
+            raise ConnectionCheckError("Active credential changed during verification.")
+        os.replace(candidate, source)
+        promoted = True
+        _verify_linux(source, app_config)
+        _write_status(expires_on)
+    except (Exception, KeyboardInterrupt):
+        if promoted:
+            try:
+                if source.read_bytes() != replacement.encode():
+                    raise ConnectionCheckError("Active credential changed; preserve it and recover manually.")
+                fd, name = tempfile.mkstemp(prefix=".bws-rollback-", dir=source.parent)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(previous)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(name, source)
+            except Exception:
+                raise ConnectionCheckError("Rollback failed or credential changed. Restore the previous credential manually before revoking any token.") from None
+        raise ConnectionCheckError("Rotation failed; the previous credential was retained or restored. Check access and retry.") from None
+    finally:
+        if candidate:
+            candidate.unlink(missing_ok=True)
+
+
+def rotation_command():
+    if sys.platform.startswith("linux"):
+        return "sudo /opt/receipt-scraper/.venv/bin/python -m src.secrets rotate-token"
+    return r".\.venv\Scripts\python.exe -m src.secrets rotate-token"
+
+
 def rotate_interactively(app_config):
-    if sys.platform != "win32" or not sys.stdin.isatty():
-        raise ConnectionCheckError("Run rotate-token in an interactive Windows PowerShell terminal.")
-    from keyring.backends.Windows import WinVaultKeyring
+    if not sys.stdin.isatty() or not (sys.platform == "win32" or sys.platform.startswith("linux")):
+        raise ConnectionCheckError("Run rotate-token in an interactive Windows or Linux terminal.")
     print("Create a replacement in Bitwarden under the existing runtime machine account.")
     print("Keep the previous token active until this command reports success.")
     with _rotation_lock():
         replacement = getpass.getpass("Replacement BWS token (hidden): ")
-        raw_expiry = input("Expiry set in Bitwarden (YYYY-MM-DD, blank for Never): ").strip()
+        raw_expiry = input("Expiry set in Bitwarden (YYYY-MM-DD): ").strip()
         try:
-            expires_on = date.fromisoformat(raw_expiry) if raw_expiry else None
-            if expires_on and expires_on <= date.today():
+            expires_on = date.fromisoformat(raw_expiry)
+            if expires_on <= date.today():
                 raise ValueError
         except ValueError:
             raise ConnectionCheckError("Enter a future expiry date matching the Bitwarden token setting.") from None
         try:
-            replace_runtime_token(WinVaultKeyring(), replacement, expires_on, app_config)
+            if sys.platform.startswith("linux"):
+                replace_linux_token(replacement, expires_on, app_config)
+            else:
+                from keyring.backends.Windows import WinVaultKeyring
+                replace_runtime_token(WinVaultKeyring(), replacement, expires_on, app_config)
         finally:
             replacement = None
-    print("Replacement verified and active in Windows Credential Manager.")
-    print("Revoke the previous token in Bitwarden, then restart running receipt-scraper processes.")
+    print("Replacement verified and installed. Restart running receipt-scraper processes.")
+    print("Revoke the previous token in Bitwarden only after verification succeeds.")
     print_status()
 
 
-def rotation_notice():
+def recorded_expiry():
     try:
         status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
-        rotate_on = date.fromisoformat(status["rotate_on"])
+        expiry = date.fromisoformat(status["expires_on"])
+        date.fromisoformat(status["installed_on"])
+        datetime.fromisoformat(status["verified_at"])
+        return expiry
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if rotate_on <= date.today():
-        return "BWS token rotation is due. Run: python -m src.secrets rotate-token"
-    return None
+
+
+def rotation_notice():
+    expiry = recorded_expiry()
+    if expiry is None:
+        heading = "BWS recorded expiry metadata is missing or invalid."
+    else:
+        days = (expiry - date.today()).days
+        if days > 14:
+            return None
+        if days < 0:
+            heading = f"BWS recorded token expiry passed {-days} days ago ({expiry.isoformat()}); days remaining: {days}."
+        else:
+            level = 1 if days <= 1 else 7 if days <= 7 else 14
+            heading = f"BWS recorded token expiry is in {days} days ({expiry.isoformat()}); {level}-day warning."
+    return (heading + "\nCreate a replacement token for this machine, keeping the old token active."
+            + "\nRun: " + rotation_command()
+            + "\nRevoke the old token only after replacement verification succeeds.")
 
 
 def print_status():
-    try:
-        status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
-        rotate_on = date.fromisoformat(status["rotate_on"])
-        expires_on = status["expires_on"] or "Never"
-    except (OSError, ValueError, KeyError, TypeError):
-        print("Rotation schedule has not been recorded. The existing token can still be used.")
-        return
-    print(f"Recorded expiry: {expires_on}. Next rotation: {rotate_on.isoformat()}.")
+    expiry = recorded_expiry()
+    print(f"Recorded expiry: {expiry.isoformat()}." if expiry else "Recorded expiry metadata is missing or invalid.")
     notice = rotation_notice()
     if notice:
         print(notice)

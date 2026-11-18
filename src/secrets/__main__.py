@@ -34,7 +34,7 @@ def main() -> int:
             print("Token rotation cancelled.", file=sys.stderr)
             return 1
         except Exception as exc:
-            message = str(exc) if isinstance(exc, ConnectionCheckError) else "Local token operation failed. Check Windows Credential Manager access."
+            message = str(exc) if isinstance(exc, ConnectionCheckError) else "Local token operation failed. Check credential and metadata permissions."
             print(message, file=sys.stderr)
             return 1
         return 0
