@@ -72,6 +72,9 @@ class NotificationTests(unittest.TestCase):
         self.handler.duplicates = 2
         self.handler.send_notification(unattended=True)
         body = self.http.call_args.kwargs["json"]["html"]
+        self.assertIn('<h1 style=', body)
+        self.assertIn('font-family:Arial', body)
+        self.assertNotIn('<pre>', body)
         self.assertIn("Saved: 3", body)
         self.assertIn("Duplicates: 2", body)
         self.assertIn("Failed: 2", body)

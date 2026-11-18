@@ -228,15 +228,42 @@ class ErrorHandler:
         return "\n".join(lines)
 
     def _details_html(self, text: str) -> str:
-        # Render the summary separately so the optional sections are real tables.
-        result = [f"<html><body><pre>{html.escape(text)}</pre>"]
+        # Inline styles are supported by common email clients, including Gmail.
+        result = [
+            '<html><body style="margin:0;padding:24px;background:#f3f5f8;'
+            'font-family:Arial,Helvetica,sans-serif;color:#243047">',
+            '<div style="max-width:920px;margin:0 auto;background:#ffffff;'
+            'border:1px solid #e2e8f0;border-radius:8px;padding:24px">',
+            '<h1 style="margin:0 0 6px;font-size:22px;color:#172554">Receipt Scraper</h1>',
+            '<p style="margin:0 0 20px;color:#64748b;font-size:14px">Processing summary</p>',
+        ]
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("=== Receipt Scraper") or line == "---":
+                continue
+            safe_line = html.escape(line)
+            if line.startswith("Gmail date filters:"):
+                label, value = safe_line.split(":", 1)
+                result.append(f'<p style="padding:12px;background:#eff6ff;border-radius:6px;'
+                              f'font-size:14px;line-height:1.5"><strong>{label}:</strong>{value}</p>')
+            elif line in ("Summary:", "Error Details:") or line.startswith("Error Details ("):
+                result.append(f'<h2 style="margin:22px 0 10px;font-size:17px;color:#172554">{safe_line}</h2>')
+            else:
+                result.append(f'<p style="margin:6px 0;font-size:14px;line-height:1.5;'
+                              f'overflow-wrap:anywhere">{safe_line}</p>')
+
         def table(title, headers, rows):
-            result.append(f"<h2>{title}</h2><table border=\"1\" cellpadding=\"5\" cellspacing=\"0\"><thead><tr>")
-            result.extend(f"<th>{html.escape(h)}</th>" for h in headers)
+            result.append(f'<h2 style="margin:24px 0 10px;font-size:17px;color:#172554">{title}</h2>'
+                          '<div style="overflow-x:auto"><table cellpadding="0" cellspacing="0" '
+                          'style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr>')
+            result.extend(f'<th style="padding:10px;border-bottom:2px solid #cbd5e1;'
+                          f'background:#f8fafc">{html.escape(h)}</th>' for h in headers)
             result.append("</tr></thead><tbody>")
             for row in rows:
-                result.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>")
-            result.append("</tbody></table>")
+                result.append("<tr>" + "".join(
+                    f'<td style="padding:10px;border-bottom:1px solid #e2e8f0;'
+                    f'vertical-align:top;overflow-wrap:anywhere">{cell}</td>' for cell in row) + "</tr>")
+            result.append("</tbody></table></div>")
         if self.saved:
             rows = []
             for sender, subject, received, vendor, filename, file_id in self.saved:
@@ -248,7 +275,7 @@ class ErrorHandler:
             rows = [[html.escape(str(v)) for v in (sender, subject, received, message_id)]
                     for message_id, sender, subject, received in self.unresolved]
             table("Discovery needed", ("Sender", "Subject", "Received date", "Message ID"), rows)
-        result.append("</body></html>")
+        result.append("</div></body></html>")
         return "".join(result)
 
     def _send_email(self, recipient: str, subject: str, body: str, html_body: str) -> None:
