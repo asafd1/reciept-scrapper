@@ -28,6 +28,7 @@ config/bws-token-status.tmp
 
 # Logs and runtime data
 logs/
+/diagnostics/
 __pycache__/
 *.pyc
 *.pyo

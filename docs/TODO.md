@@ -1,1 +1,1 @@
-how to handle log retention
+cleanup PII from repo

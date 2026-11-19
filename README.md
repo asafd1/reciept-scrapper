@@ -438,6 +438,19 @@ temporary and do not import your personal browser cookies. Additional redirect,
 API, or CDN hosts require explicit approval when discovered. A replay on one receipt checks reproducibility for that receipt; it
 does not prove correctness for all future messages.
 
+## Logs and diagnostic artifacts
+
+Interactive and unattended runs use the configured application log, which defaults
+to `logs/receipt_scraper.log`. Size rotation defaults to 10 MiB per file and five
+backups (approximately 60 MiB including the active file). There is no age-based
+expiration. Unattended service output is also captured by the systemd journal,
+whose retention follows the host's journald settings.
+
+Put new disposable diagnostic artifacts in the repository-root `diagnostics/`
+directory, which is ignored by Git. This includes investigation scripts,
+screenshots, page observations, and downloaded samples. No automatic cleanup is
+performed. Reserve `logs/` for application logs and their rotated backups.
+
 ## Tests
 
 ```powershell
