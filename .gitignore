@@ -11,6 +11,7 @@ config/credentials.json
 !.env.example
 # Machine-specific configuration (sanitized examples are tracked)
 /AGENTS_LOCAL.md
+/.clasp.json
 /config/config.yaml
 /config/bws.json
 /config/bws-google-auth.json

@@ -165,11 +165,13 @@ class VendorTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(approve.call_args.args[1].display_name, "Example shop")
 
-    def test_renamed_example_vendor_preserves_drive_identity_and_scopes_sender(self):
-        cfg = load_config()
-        registry = VendorRegistry(cfg.vendors.directory)
-        current = registry.vendors["example-shop"]
-        old = current.model_copy(update={"id": "digital-invoice.co.il", "vendor_key": "example-shop"})
+    def test_renamed_vendor_preserves_drive_identity_and_scopes_sender(self):
+        cfg = self.cfg
+        registry = self.registry
+        current = Vendor.model_validate({"id": "example-shop", "name": "Example shop",
+            "match": {"senders": ["billing@example.com"], "subject_pattern": "^Invoice$"}})
+        registry.save(current)
+        old = current.model_copy(update={"id": "legacy.example.com", "vendor_key": "example-shop"})
         first = {"name": "invoice.pdf", "data": PDF, "content_type": "application/pdf"}
         second = {"name": "invoice.pdf", "data": PDF + b"different", "content_type": "application/pdf"}
         VendorEngine._metadata(first, old, {})
@@ -179,7 +181,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(before.vendor_key, after.vendor_key)
         self.assertNotEqual(before.source_key, after.source_key)
         self.assertNotEqual(before.sha256, after.sha256)
-        other = message(sender="info@digital-invoice.co.il")
+        other = message(sender="billing@example.com")
         other.get_subject = Mock(return_value="Another issuer's invoice")
         self.assertIsNone(registry.match(other))
 

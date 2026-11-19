@@ -1,14 +1,14 @@
 param(
-    [string]$HostAddress = "192.0.2.10",
-    [string]$SshUser = "deploy-user",
+    [string]$HostAddress = "scraper",
+    [string]$SshUser = "",
     [string]$PrivateKey = ""
 )
 $ErrorActionPreference = 'Stop'
-if ($HostAddress -notmatch '^[A-Za-z0-9.:-]+$' -or $SshUser -notmatch '^[a-z_][a-z0-9_-]*$') { throw 'Invalid host or user' }
+if ($HostAddress -notmatch '^[A-Za-z0-9][A-Za-z0-9.:-]*$' -or ($SshUser -and $SshUser -notmatch '^[a-z_][a-z0-9_-]*$')) { throw 'Invalid host or user' }
 $root = Split-Path -Parent $PSScriptRoot
 $sshArgs = @('-o', 'BatchMode=yes')
 if ($PrivateKey) { $sshArgs += @('-i', $PrivateKey) }
-$destination = "$SshUser@$HostAddress"
+$destination = if ($SshUser) { "$SshUser@$HostAddress" } else { $HostAddress }
 $id = [guid]::NewGuid().ToString('N')
 $archive = Join-Path ([System.IO.Path]::GetTempPath()) ("receipt-deploy-" + $id + ".tar")
 $remoteDir = "/tmp/receipt-deploy-$id"
@@ -24,7 +24,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not create deployment archive' }
     } finally { Pop-Location }
     & ssh @sshArgs $destination 'id -nG | grep -qw receipt-scraper'
-    if ($LASTEXITCODE -ne 0) { throw "The SSH user is not in the receipt-scraper group. On Linux run: sudo usermod -aG receipt-scraper $SshUser; reconnect and retry." }
+    if ($LASTEXITCODE -ne 0) { throw 'The SSH user is not in the receipt-scraper group. Add the SSH login user to that group on Linux, then reconnect and retry; see Linux deployment documentation.' }
     & ssh @sshArgs $destination "sudo -n -u receipt-scraper test -w /opt/receipt-scraper && sudo -n -u receipt-scraper test -x /opt/receipt-scraper/.venv/bin/python && systemctl cat receipt-scraper.service >/dev/null && mkdir -m 700 $remoteDir && chgrp receipt-scraper $remoteDir && chmod 2750 $remoteDir"
     if ($LASTEXITCODE -ne 0) { throw 'Service account, directory, virtual environment, service, or staging permissions are unavailable; see Linux deployment documentation.' }
     & scp @sshArgs $archive "${destination}:${remoteDir}/app.tar"
