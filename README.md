@@ -119,7 +119,7 @@ Create a replacement token in Bitwarden for the existing read-only machine accou
 .\.venv\Scripts\python.exe -m src.secrets rotate-token
 ```
 
-Paste the token at the hidden prompt and enter the expiry date selected in Bitwarden. Once verification succeeds, revoke the old token and restart running app processes. The command stages and verifies the replacement, verifies it again after installation, and restores the old credential on failure. It checks both Google secrets and the notification key when enabled.
+Paste the token at the hidden prompt and enter the expiry date selected in Bitwarden. The prompt defaults to 60 days from today; accept it only if it matches the token's actual expiry. Once verification succeeds, revoke the old token and restart running app processes. The command stages and verifies the replacement, verifies it again after installation, and restores the old credential on failure. It checks both Google secrets and the notification key when enabled.
 
 Windows stores the token in Credential Manager and records the entered expiry, installation date, and verification time in the ignored `config/bws-token-status.json`. Check it with `python -m src.secrets token-status`. The recorded expiry is manually entered; authentication does not validate the date. Startup warns at 14, 7, and 1 day and after expiry. Missing or invalid metadata also produces a warning. Recorded expiry never prevents processing. Unattended warnings appear in the normal summary email. There are no reminders while the application is not running, and email after BWS authentication fails is not guaranteed because the notification key is also stored in BWS. See [Linux deployment](docs/LINUX_DEPLOYMENT.md) for Linux rotation.
 

@@ -220,9 +220,12 @@ def rotate_interactively(app_config):
     print("Keep the previous token active until this command reports success.")
     with _rotation_lock():
         replacement = getpass.getpass("Replacement BWS token (hidden): ")
-        raw_expiry = input("Expiry set in Bitwarden (YYYY-MM-DD): ").strip()
+        default_expiry = date.today() + timedelta(days=60)
+        raw_expiry = input(
+            f"Expiry set in Bitwarden (YYYY-MM-DD) [{default_expiry.isoformat()}]: "
+        ).strip()
         try:
-            expires_on = date.fromisoformat(raw_expiry)
+            expires_on = date.fromisoformat(raw_expiry) if raw_expiry else default_expiry
             if expires_on <= date.today():
                 raise ValueError
         except ValueError:

@@ -1,5 +1,6 @@
 """Rotation failure paths with fake credentials and mocked network checks."""
 from datetime import date, timedelta
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import queue
@@ -121,6 +122,42 @@ class RotationTests(unittest.TestCase):
                 "Run: cd /opt/receipt-scraper && sudo .venv/bin/python -m src.secrets rotate-token",
                 rotation_notice(),
             )
+
+    def test_rotation_prompt_defaults_and_explicit_expiry_on_both_platforms(self):
+        from src.secrets.rotation import rotate_interactively
+
+        default = date.today() + timedelta(days=60)
+        explicit = date.today() + timedelta(days=90)
+        for platform in ("win32", "linux"):
+            for entry, expected in (("", default), (explicit.isoformat(), explicit)):
+                with self.subTest(platform=platform, entry=entry), \
+                     patch("src.secrets.rotation.sys.platform", platform), \
+                     patch("src.secrets.rotation.sys.stdin.isatty", return_value=True), \
+                     patch("src.secrets.rotation._rotation_lock", return_value=nullcontext()), \
+                     patch("src.secrets.rotation.getpass.getpass", return_value="replacement"), \
+                     patch("builtins.input", return_value=entry) as prompt, \
+                     patch("src.secrets.rotation.replace_runtime_token") as windows, \
+                     patch("src.secrets.rotation.replace_linux_token") as linux, \
+                     patch("src.secrets.rotation.print_status"):
+                    rotate_interactively("config.yaml")
+                    self.assertIn(default.isoformat(), prompt.call_args.args[0])
+                    if platform == "linux":
+                        linux.assert_called_once_with("replacement", expected, "config.yaml")
+                    else:
+                        self.assertEqual(windows.call_args.args[1:], ("replacement", expected, "config.yaml"))
+
+    def test_rotation_prompt_rejects_nonfuture_expiry(self):
+        from src.secrets.rotation import rotate_interactively
+
+        with patch("src.secrets.rotation.sys.platform", "linux"), \
+             patch("src.secrets.rotation.sys.stdin.isatty", return_value=True), \
+             patch("src.secrets.rotation._rotation_lock", return_value=nullcontext()), \
+             patch("src.secrets.rotation.getpass.getpass", return_value="replacement"), \
+             patch("builtins.input", return_value=date.today().isoformat()), \
+             patch("src.secrets.rotation.replace_linux_token") as replace:
+            with self.assertRaises(ConnectionCheckError):
+                rotate_interactively("config.yaml")
+            replace.assert_not_called()
 
     @patch("src.secrets.rotation._write_status")
     @patch("src.secrets.rotation._verify_linux", side_effect=[None, ConnectionCheckError("denied")])
