@@ -27,6 +27,7 @@ from src.gmail.processor import EmailProcessor, EmailMessage
 from src.extractors.attachment import extract_attachments
 from src.storage.drive import DriveStorage
 from src.errors.handler import ErrorHandler
+from src.errors.diagnostics import safe_exception_detail
 from src.receipts import prepare_receipt
 from src.utils.date_utils import build_date_range_query
 from src.vendors.discovery import discovery_hosts
@@ -164,9 +165,12 @@ def _process_unattended(config, dry_run, limit, verbose):
         if handler is not None:
             handler.warnings.append(diagnostic)
         critical = RuntimeError(phase)
-    except Exception:
+    except Exception as exc:
         critical = RuntimeError(phase)
-        logging.getLogger(__name__).error("Unattended run stopped during %s; details withheld", phase)
+        diagnostic = f"Unattended run stopped during {phase}: {safe_exception_detail(exc)}"
+        logging.getLogger(__name__).error("%s", diagnostic)
+        if handler is not None:
+            handler.warnings.append(diagnostic)
     if handler is None:
         click.echo("Unable to load configuration; summary delivery unavailable.", err=True)
         raise click.exceptions.Exit(1)

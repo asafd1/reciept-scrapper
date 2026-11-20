@@ -143,6 +143,11 @@ Google authentication loads both secrets from BWS on each run. Missing secrets,
 revoked Google authorization, or a replaced durable refresh token stop processing
 without silently using local files or opening browser consent.
 
+Unattended startup/run failures include the exception type and allowlisted OAuth
+error codes, fixed explanations, or Google API HTTP status in logs and summary
+emails. Raw exception messages, response bodies, URLs, and tracebacks remain
+withheld. Unrecognized errors report their type without their message.
+
 ### Renewing Google authorization
 
 Normal execution needs no write credential. When consent must be renewed:

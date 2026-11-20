@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
+from google.auth.exceptions import RefreshError
 from config.config_schema import AppConfig
 from src.errors.handler import ErrorHandler
 from src.main import _run, cli
@@ -46,6 +47,31 @@ class UnattendedTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         notify.assert_called_once()
         self.assertNotIn('sensitive', result.output)
+
+    def test_refresh_diagnostic_reaches_logs_and_both_email_formats(self):
+        self.cfg.errors.send_notifications = True
+        self.cfg.errors.notification_email = 'recipient@example.com'
+        failure = RefreshError('Bearer secret-token', {
+            'error': 'invalid_grant',
+            'error_description': 'Token has been expired or revoked.',
+            'refresh_token': 'secret-refresh',
+        })
+        with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient') as client, patch('src.secrets.rotation.rotation_notice', return_value=None), patch.object(ErrorHandler, '_send_email') as send, patch('src.main._run') as run:
+            client.return_value.authenticate.side_effect = failure
+            with self.assertLogs('src.main', level='ERROR') as logs:
+                result = CliRunner().invoke(cli, ['process', '--unattended'])
+        self.assertEqual(result.exit_code, 1)
+        run.assert_not_called()
+        send.assert_called_once()
+        _, _, text_body, html_body = send.call_args.args
+        for output in ('\n'.join(logs.output), text_body, html_body):
+            self.assertIn('Google authentication', output)
+            self.assertIn('RefreshError: invalid_grant', output)
+            self.assertIn('expired or been revoked', output)
+            self.assertNotIn('secret-token', output)
+            self.assertNotIn('secret-refresh', output)
+            self.assertNotIn('Bearer', output)
+            self.assertNotIn('Traceback', output)
 
     def test_notification_delivery_failure_returns_nonzero(self):
         with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient'), patch('src.main.DriveStorage') as drive, patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'), patch.object(ErrorHandler, 'send_notification', return_value=False) as notify:
