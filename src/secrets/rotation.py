@@ -77,8 +77,13 @@ def _verify_fresh(account, app_config):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         report = json.loads(result.stdout)
+        if result.returncode and isinstance(report.get("error"), str):
+            # _check-runtime emits only our sanitized ConnectionCheckError text.
+            raise ConnectionCheckError(report["error"])
         if result.returncode or report.get("runtime_access_valid") is not True:
             raise ValueError
+    except ConnectionCheckError:
+        raise
     except Exception:
         raise ConnectionCheckError("Replacement token verification failed. Check expiry, server region, and read access to every configured secret.") from None
 
@@ -113,19 +118,24 @@ def replace_runtime_token(backend, replacement, expires_on, app_config):
         raise ConnectionCheckError("Provide a newly created replacement token.")
     staged = False
     promoted = False
+    phase = "storing the candidate in Windows Credential Manager"
     try:
         backend.set_password(CANDIDATE_TARGET, "candidate", replacement)
         staged = True
+        phase = "checking candidate BWS access"
         _verify_fresh("candidate", app_config)
         if backend.get_password(CREDENTIAL_TARGET, CREDENTIAL_ACCOUNT) != previous:
             raise ConnectionCheckError("The active token changed during verification. Rotation stopped before replacement.")
+        phase = "updating the Windows runtime credential"
         backend.set_password(CREDENTIAL_TARGET, CREDENTIAL_ACCOUNT, replacement)
         promoted = True
+        phase = "checking installed runtime BWS access"
         _verify_fresh("runtime", app_config)
         if backend.get_password(CREDENTIAL_TARGET, CREDENTIAL_ACCOUNT) != replacement:
             raise ConnectionCheckError("The active credential changed during promotion.")
+        phase = "recording the token expiry"
         _write_status(expires_on)
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as exc:
         if promoted:
             try:
                 if backend.get_password(CREDENTIAL_TARGET, CREDENTIAL_ACCOUNT) != replacement:
@@ -135,7 +145,8 @@ def replace_runtime_token(backend, replacement, expires_on, app_config):
                 raise
             except Exception:
                 raise ConnectionCheckError("Replacement verification failed and local rollback also failed. Restore a working runtime token using Set-BwsCredential.ps1.") from None
-        raise ConnectionCheckError("Rotation failed. The previous runtime token was retained or restored. Check the replacement's project permissions and retry.") from None
+        detail = str(exc) if isinstance(exc, ConnectionCheckError) else type(exc).__name__
+        raise ConnectionCheckError(f"Rotation failed while {phase}. The previous runtime token was retained or restored. {detail}") from None
     finally:
         if staged:
             try:

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import MagicMock, patch, call
 
 from src.secrets.connection import CREDENTIAL_TARGET, CANDIDATE_TARGET, ConnectionCheckError
-from src.secrets.rotation import replace_runtime_token, _write_status, rotation_notice
+from src.secrets.rotation import replace_runtime_token, _write_status, rotation_notice, _verify_fresh
 from src.secrets.transport import SdkWorker
 
 
@@ -30,6 +30,39 @@ class MemoryCredentials:
 class RotationTests(unittest.TestCase):
     def setUp(self):
         self.credentials = MemoryCredentials()
+
+    @patch("src.secrets.rotation.subprocess.run")
+    def test_fresh_verification_preserves_safe_worker_error(self, run):
+        run.return_value = MagicMock(returncode=1, stdout=json.dumps({"error": "BWS project check failed."}), stderr="private-token")
+        with self.assertRaises(ConnectionCheckError) as error:
+            _verify_fresh("candidate", "config.yaml")
+        self.assertEqual(str(error.exception), "BWS project check failed.")
+        self.assertNotIn("private-token", str(error.exception))
+
+    @patch("src.secrets.rotation.subprocess.run")
+    def test_fresh_verification_withholds_unstructured_worker_output(self, run):
+        run.return_value = MagicMock(returncode=1, stdout="private-token", stderr="private-token")
+        with self.assertRaises(ConnectionCheckError) as error:
+            _verify_fresh("candidate", "config.yaml")
+        self.assertNotIn("private-token", str(error.exception))
+
+    @patch("src.secrets.rotation._verify_fresh", side_effect=ConnectionCheckError("BWS authentication failed."))
+    def test_rotation_reports_failed_stage_and_safe_cause(self, verify):
+        with self.assertRaises(ConnectionCheckError) as error:
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
+        self.assertIn("checking candidate BWS access", str(error.exception))
+        self.assertIn("BWS authentication failed.", str(error.exception))
+        self.assertEqual(self.credentials.get_password(CREDENTIAL_TARGET, "runtime"), "old-test-token")
+
+    @patch("src.secrets.rotation._write_status", side_effect=PermissionError("private-path-or-token"))
+    @patch("src.secrets.rotation._verify_fresh")
+    def test_local_write_failure_reports_type_without_raw_message(self, verify, status):
+        with self.assertRaises(ConnectionCheckError) as error:
+            replace_runtime_token(self.credentials, "new-test-token", date.today() + timedelta(days=90), "config.yaml")
+        self.assertIn("recording the token expiry", str(error.exception))
+        self.assertIn("PermissionError", str(error.exception))
+        self.assertNotIn("private-path-or-token", str(error.exception))
+        self.assertEqual(self.credentials.get_password(CREDENTIAL_TARGET, "runtime"), "old-test-token")
 
     @patch("src.secrets.rotation._write_status")
     @patch("src.secrets.rotation._verify_fresh")
