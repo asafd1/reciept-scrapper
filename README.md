@@ -150,7 +150,39 @@ withheld. Unrecognized errors report their type without their message.
 
 ### Renewing Google authorization
 
-Normal execution needs no write credential. When consent must be renewed:
+On Windows, double-click `scripts/Renew-GoogleAuthorization.cmd`, or run:
+
+```powershell
+.\scripts\Renew-GoogleAuthorization.ps1
+```
+
+The utility reads the Google OAuth client using the existing read-only BWS
+credential and opens Google sign-in. If BWS access is unavailable, it shows the
+vault URL and asks you to copy the existing `GOOGLE_OAUTH_CLIENT_JSON` secret value;
+the client is read from the clipboard into memory and its clipboard copy is
+cleared. This fallback needs no BWS machine token. After consent, it copies the complete
+authorization JSON to the clipboard and shows the Bitwarden vault URL. In Secrets
+Manager, replace the **value** of `GOOGLE_OAUTH_AUTHORIZED_USER_JSON` in the project
+shown by the utility, then Save and press Enter in the utility. It reads the
+secret back and tests its refresh token with Google, without processing receipts.
+In the manual-client fallback, it tests the new token with Google and relies on
+your confirmation that you saved it in Bitwarden; automatic vault readback is
+unavailable. It states this distinction in its completion message.
+The server uses the new authorization on its next run; no deployment is needed.
+
+No temporary BWS machine account or write token is needed. The utility does not
+print tokens or write credential files. On completion or cancellation, it clears
+the clipboard if it still contains the copied authorization. If clipboard history
+or sync is enabled, remove the entry from Windows **Win+V** history too. If you
+close the window before cleanup, clear the clipboard yourself after updating BWS.
+Use `-Config PATH` to select another application configuration.
+
+If the Google OAuth app is External/Testing, move it to In production before
+renewing to avoid the seven-day refresh-token expiry for Gmail/Drive scopes.
+See [Google's refresh-token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+For an automatic BWS write instead of pasting in the UI, the existing provisioning
+workflow remains available:
 
 1. In Bitwarden, create a temporary machine account with **Can read, write** access
    to `receipt-scraper-local-google-auth` only. Leave the runtime account read-only.
