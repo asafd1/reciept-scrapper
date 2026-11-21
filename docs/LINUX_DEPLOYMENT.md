@@ -45,6 +45,25 @@ restart the web service.
 Use `bill-report --offline --no-html --backup PATH` to make a database snapshot
 and store it off the host. Omit `--no-html` if you also want a standalone report.
 
+## Linux command shortcuts
+
+After deploying, install the shortcut for your Linux login:
+
+```sh
+install -Dm755 /opt/receipt-scraper/scripts/receiptctl.sh ~/.local/bin/receiptctl
+```
+
+Sign in again if your shell adds `~/.local/bin` at login, or use
+`~/.local/bin/receiptctl` directly.
+
+| Command | Action |
+| --- | --- |
+| `receiptctl status` | Show the scraper, dashboard, and timer status. |
+| `receiptctl logs` | Show the last 60 journal entries. Add `-f` to follow live. |
+| `receiptctl run` | Start receipt collection and the scheduled bill import. |
+| `receiptctl import` | Import year-to-date bills from Drive. Add `--all-years` to backfill. |
+| `receiptctl restart-web` | Restart the dashboard web service. |
+
 ## Provisioning
 
 On the host, install Python 3 with venv, pip, and Playwright's Chromium operating-system dependencies using the distribution's package manager. For Debian/Ubuntu, for example:

@@ -43,6 +43,17 @@ private bill amounts and Drive links, so store and share it accordingly.
 For scheduled imports and the live web service on Linux, see the
 [dashboard setup](docs/LINUX_DEPLOYMENT.md#recurring-bill-dashboard).
 
+## Linux command shortcuts
+
+| Command | Action |
+| --- | --- |
+| `receiptctl status` | Show scraper and dashboard status and the next scheduled run. |
+| `receiptctl logs` | Show recent scraper and dashboard logs. Add `-f` to follow live. |
+| `receiptctl run` | Run receipt collection followed by the dashboard import. |
+| `receiptctl import` | Import year-to-date bills from Drive. |
+| `receiptctl import --all-years` | Backfill or refresh older bills. |
+| `receiptctl restart-web` | Restart the dashboard web service. |
+
 ## Setup (PowerShell)
 
 ```powershell
