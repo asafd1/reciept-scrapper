@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, vendor TEXT NOT NULL REFERENCES vendors,
     kind TEXT NOT NULL, reference TEXT, account TEXT, issue_date TEXT,
     period_start TEXT, period_end TEXT, parser_version INTEGER NOT NULL,
-    evidence TEXT NOT NULL, review_reason TEXT
+    evidence TEXT NOT NULL, review_reason TEXT, service TEXT
 );
 CREATE TABLE IF NOT EXISTS drive_files (
     id TEXT PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents,
@@ -47,6 +47,10 @@ class BillStore:
         self.connection.execute('PRAGMA foreign_keys = ON')
         self.connection.executescript(SCHEMA)
         with self.connection:
+            self.connection.execute('BEGIN IMMEDIATE')
+            columns = self.connection.execute('PRAGMA table_info(documents)')
+            if not any(column['name'] == 'service' for column in columns):
+                self.connection.execute('ALTER TABLE documents ADD COLUMN service TEXT')
             self.connection.executemany('INSERT OR IGNORE INTO vendors VALUES (?, ?)',
                                         [(slug, name) for slug, (name, _) in VENDORS.items()])
 
@@ -94,15 +98,16 @@ class BillStore:
                         review = 'Bill date is in the future'
                 document_id = self.connection.execute('''
                     INSERT INTO documents (sha256, vendor, kind, reference, account, issue_date,
-                                           period_start, period_end, parser_version, evidence, review_reason)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           period_start, period_end, parser_version, evidence, review_reason, service)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(sha256) DO UPDATE SET kind=excluded.kind, reference=excluded.reference,
                         account=excluded.account, issue_date=excluded.issue_date, period_start=excluded.period_start,
                         period_end=excluded.period_end, parser_version=excluded.parser_version,
-                        evidence=excluded.evidence, review_reason=excluded.review_reason RETURNING id
+                        evidence=excluded.evidence, review_reason=excluded.review_reason,
+                        service=excluded.service RETURNING id
                 ''', (digest, vendor, parsed.kind, parsed.reference, parsed.account,
                       iso(parsed.issue_date), iso(parsed.period_start), iso(parsed.period_end),
-                      PARSER_VERSION, parsed.evidence, review)).fetchone()[0]
+                      PARSER_VERSION, parsed.evidence, review, parsed.service)).fetchone()[0]
                 self.connection.execute('DELETE FROM bills WHERE document_id = ?', (document_id,))
                 self.connection.execute('DELETE FROM payments WHERE document_id = ?', (document_id,))
                 if parsed.billed is not None or parsed.due is not None:

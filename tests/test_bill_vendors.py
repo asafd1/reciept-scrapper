@@ -1,10 +1,31 @@
 from datetime import date
 import unittest
 
-from src.bill_parsing import identify_vendor, parse_page
+from src.bill_parsing import cellcom_service, identify_vendor, parse_page
+from src.bill_report import anomaly_flags, chartable_bills, trend_series
 
 
 class BillVendorTests(unittest.TestCase):
+    def test_cellcom_service_uses_subscriber_details(self):
+        self.assertEqual(cellcom_service('050-1234567 פירוט למנוי'), 'Mobile')
+        self.assertEqual(cellcom_service('TV פירוט למנוי סלקום'), 'Home Internet & TV')
+        self.assertIsNone(cellcom_service('מגוון טאבלטים ומכשירים סלולריים'))
+        self.assertIsNone(cellcom_service('050-1234567 פירוט למנוי\nTV פירוט למנוי סלקום'))
+
+    def test_cellcom_bills_are_compared_within_each_service(self):
+        rows = [
+            {'vendor': 'cellcom', 'account': 'same-account', 'service': service, 'reference': month,
+             'issue_date': f'2026-{month}-01', 'period_end': None, 'review_reason': None,
+             'billed_minor': amount, 'due_minor': amount}
+            for month in ('01', '02')
+            for service, amount in (('Mobile', 5000), ('Home Internet & TV', 15000))
+        ]
+        bills, duplicates = chartable_bills(rows)
+        self.assertEqual(len(bills), 4)
+        self.assertEqual(duplicates, [])
+        self.assertEqual(anomaly_flags(bills), [])
+        self.assertEqual(len(list(trend_series(bills))), 2)
+
     def test_recognizes_drive_names(self):
         for name, expected in {
             'בזק_2026_11.pdf': 'bezeq',

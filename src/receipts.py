@@ -8,10 +8,13 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import PurePath
 
 from config.config_schema import AppConfig
+from src.bill_parsing import parse_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +96,8 @@ class Receipt:
     sha256: str
     source_key: str
     max_name_length: int
+    service: str | None = None
+    previous_vendor_id: str | None = None
 
     @property
     def vendor_key(self) -> str:
@@ -104,6 +109,8 @@ class Receipt:
                   "receiptDate": self.date.isoformat(), "receiptDateSource": self.date_source}
         if self.document_type:
             values["receiptType"] = self.document_type
+        if self.service:
+            values["receiptService"] = self.service
         return values
 
     def collision_name(self, discriminator: str) -> str:
@@ -118,15 +125,33 @@ class Receipt:
 
 
 def prepare_receipt(raw: dict, message, cfg: AppConfig, vendor=None, index=0) -> Receipt:
-    sender = parseaddr(message.get_from())[1].lower()
+    sender_name, sender = parseaddr(message.get_from())
+    sender = sender.lower()
     domain = sender.rsplit("@", 1)[-1] or "unknown"
     vendor_id = str(raw.get("vendor_id") or (vendor.vendor_key or vendor.id if vendor else domain))
     vendor_name = str(raw.get("vendor_name") or (vendor.display_name or vendor.name if vendor else domain))
     # Dynamic platform names are resolved by VendorEngine after extracting variables.
     if re.search(r"\{\w+\}", vendor_name):
         vendor_name = domain
+    previous_vendor_id = None
+    if (domain == "cardcom.co.il" or domain.endswith(".cardcom.co.il")) and _is_cardcom_name(vendor_name, domain):
+        try:
+            issuer = safe_component(str(make_header(decode_header(sender_name))))[:120]
+        except (HeaderParseError, LookupError, UnicodeError):
+            issuer = "Unknown"
+        if issuer != "Unknown" and not _is_cardcom_name(issuer, domain):
+            previous_vendor_id = vendor_id
+            vendor_id = f"cardcom:{unicodedata.normalize('NFKC', issuer).casefold()}"
+            vendor_name = issuer
     vendor_name = safe_component(vendor_name)[:120]
     metadata = document_metadata(raw, message, vendor)
+    service = None
+    if (vendor_id == "cellcom" or domain in {"cellcominv.co.il", "cellcom.co.il"}) and raw["data"].lstrip().startswith(b"%PDF-"):
+        parsed = parse_pdf("cellcom", raw["data"])
+        service = parsed.service
+        metadata["issue_date"] = metadata["issue_date"] or parsed.issue_date
+        metadata["document_number"] = metadata["document_number"] or parsed.reference
+        metadata["document_type"] = metadata["document_type"] or "bill"
     doc_date = metadata["issue_date"]
     date_source = "document" if doc_date else "email"
     if not doc_date:
@@ -137,13 +162,16 @@ def prepare_receipt(raw: dict, message, cfg: AppConfig, vendor=None, index=0) ->
     extension = PurePath(raw.get("name", "receipt.pdf")).suffix.lower()
     if not re.fullmatch(r"\.[a-z0-9]{1,8}", extension):
         extension = ".pdf"
-    replacements = {"VENDOR": vendor_name, "SENDER": vendor_name, "YYYY": f"{doc_date.year:04}",
+    bill_name = f"{vendor_name} - {service}" if service else vendor_name
+    replacements = {"VENDOR": bill_name, "SENDER": bill_name, "YYYY": f"{doc_date.year:04}",
                     "MM": f"{doc_date.month:02}", "DD": f"{doc_date.day:02}", "SUBJECT": message.get_subject()}
     template = cfg.naming.template
     for key, value in replacements.items():
         template = template.replace("{" + key + "}", value)
     if PurePath(template).suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg", ".tiff"}:
         template = template[:-len(PurePath(template).suffix)]
+    if service and "{VENDOR}" not in cfg.naming.template and "{SENDER}" not in cfg.naming.template:
+        template = f"{service} - {template}"
     filename = safe_component(template)[:cfg.naming.max_length - len(extension)] + extension
     source_id = str(raw.get("source_id") or f"body:{index}")
     return Receipt(
@@ -152,5 +180,11 @@ def prepare_receipt(raw: dict, message, cfg: AppConfig, vendor=None, index=0) ->
         filename=filename, data=raw["data"], content_type=raw["content_type"],
         sha256=hashlib.sha256(raw["data"]).hexdigest(),
         source_key=hashlib.sha256(f"{message.id}:{source_id}".encode()).hexdigest(),
-        max_name_length=cfg.naming.max_length,
+        max_name_length=cfg.naming.max_length, service=service, previous_vendor_id=previous_vendor_id,
     )
+
+
+def _is_cardcom_name(name: str, domain: str) -> bool:
+    return re.sub(r"[\s.-]", "", name.casefold()) in {
+        "cardcom", "cardom", "קארדקום", "קרדקום", "cardcomcoil", domain.replace(".", ""),
+    }

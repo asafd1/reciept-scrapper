@@ -15,7 +15,7 @@
   <div class="table-scroll"><table id="document-history">
     <thead><tr><th>Vendor</th><th>Bill / payment date</th><th>Billing period</th><th>Type</th><th class="number">Billed</th><th class="number">Due</th><th class="number">Payment recorded</th><th>Source</th></tr></thead>
     <tbody>{% for row in rows %}
-    <tr><th scope="row"><bdi>{{ row.vendor_name }}</bdi></th>
+    <tr><th scope="row"><bdi>{{ row.vendor_name|bill_vendor_name(row.service) }}</bdi></th>
       <td>{% if row.issue_date %}{{ row.issue_date }}{% elif row.kind == 'receipt' %}{{ row.paid_on or '—' }}{% elif row.period_end %}{{ row.period_end }} <small>(period end)</small>{% else %}—{% endif %}</td>
       <td>{{ row.period_start or '' }}{% if row.period_start and row.period_end %} – {% endif %}{{ row.period_end or ('—' if not row.period_start else '') }}</td>
       <td>{{ row.kind|title }}</td><td class="number">{{ row.billed_minor|money }}</td><td class="number">{{ row.due_minor|money }}</td>

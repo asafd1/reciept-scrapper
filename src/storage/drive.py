@@ -100,7 +100,11 @@ class DriveStorage:
     def find_duplicate(self, receipt: Receipt) -> bool:
         props = receipt.properties(self.cfg.drive.base_folder_id)
         terms = {key: f"appProperties has {{ key='{key}' and value='{_escape(value)}' }}" for key, value in props.items()}
-        query = ("trashed = false and " + terms["receiptRoot"] + " and " + terms["receiptVendor"]
+        vendor = terms["receiptVendor"]
+        if receipt.previous_vendor_id:
+            previous = hashlib.sha256(receipt.previous_vendor_id.encode()).hexdigest()
+            vendor = f"({vendor} or appProperties has {{ key='receiptVendor' and value='{previous}' }})"
+        query = ("trashed = false and " + terms["receiptRoot"] + " and " + vendor
                  + " and (" + terms["receiptSha256"] + " or " + terms["receiptSource"] + ")")
         result = self.client.drive.files().list(q=query, fields="files(id)", pageSize=1).execute()
         return bool(result.get("files"))

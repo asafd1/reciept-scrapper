@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from datetime import date
+from email.header import Header
 from unittest.mock import MagicMock, Mock, patch
 
 from click.testing import CliRunner
@@ -14,6 +15,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from config.config_schema import AppConfig
+from src.bill_parsing import ParsedDocument
 from src.errors.handler import ErrorHandler
 from src.gmail.processor import EmailMessage
 from src.main import _run
@@ -37,9 +39,9 @@ def pdf(text="Invoice date: 31/12/2025; Invoice number: INV-123"):
     return output.getvalue()
 
 
-def message():
+def message(sender="Billing <billing@example.com>"):
     return EmailMessage({"id": "message1", "payload": {"mimeType": "text/html", "headers": [
-        {"name": "From", "value": "Billing <billing@example.com>"},
+        {"name": "From", "value": sender},
         {"name": "Date", "value": "Fri, 02 Jan 2026 10:00:00 +0200"},
     ], "body": {"data": base64.urlsafe_b64encode(b"Issued: 15.11.2025, Doc: X-123").decode()}}})
 
@@ -93,6 +95,45 @@ class ReceiptMetadataTests(unittest.TestCase):
         receipt = prepare_receipt({"name": "r.pdf", "data": pdf(), "content_type": "application/pdf"}, message(), self.cfg)
         self.assertEqual(receipt.vendor_name, "example.com")
         self.assertEqual(receipt.filename, "example.com_2025_12.pdf")
+
+    def test_cardcom_from_names_separate_issuers_and_keep_legacy_duplicate_lookup(self):
+        raw = {"name": "r.pdf", "data": pdf(), "content_type": "application/pdf"}
+        address = "outgoing@out.cardcom.co.il"
+        encoded = Header("חנות לדוגמה", "utf-8").encode()
+        first = prepare_receipt(raw, message(f"{encoded} <{address}>"), self.cfg)
+        second = prepare_receipt(raw, message(f"Another Store <{address}>"), self.cfg)
+        self.assertEqual(first.filename, "חנות לדוגמה_2025_12.pdf")
+        self.assertNotEqual(first.vendor_key, second.vendor_key)
+
+        client = Mock()
+        files = client.drive.files.return_value
+        files.list.return_value.execute.return_value = {"files": [{"id": "old"}]}
+        self.assertIsNone(DriveStorage(client, self.cfg).save_receipt(first))
+        query = files.list.call_args.kwargs["q"]
+        self.assertIn(hashlib.sha256(b"out.cardcom.co.il").hexdigest(), query)
+        self.assertIn(first.vendor_key, query)
+
+    def test_cardcom_keeps_an_explicit_issuer_and_handles_a_missing_from_name(self):
+        raw = {"name": "r.pdf", "data": pdf(), "content_type": "application/pdf"}
+        address = "outgoing@out.cardcom.co.il"
+        configured = prepare_receipt(raw, message(f"Cardcom <{address}>"), self.cfg, vendor())
+        unnamed = prepare_receipt(raw, message(address), self.cfg)
+        self.assertEqual(configured.vendor_name, "ספק לדוגמה")
+        self.assertEqual(unnamed.vendor_name, "out.cardcom.co.il")
+
+    def test_cellcom_services_share_vendor_with_separate_filenames(self):
+        raw = {"name": "r.pdf", "data": pdf(), "content_type": "application/pdf"}
+        sender = message("Cellcom <bills@cellcominv.co.il>")
+        with patch("src.receipts.parse_pdf", side_effect=[
+            ParsedDocument("statement", service="Mobile"),
+            ParsedDocument("statement", service="Home Internet & TV"),
+        ]):
+            mobile = prepare_receipt(raw, sender, self.cfg)
+            home = prepare_receipt(raw, sender, self.cfg)
+        self.assertEqual(mobile.vendor_key, home.vendor_key)
+        self.assertIn("Mobile", mobile.filename)
+        self.assertIn("Home Internet & TV", home.filename)
+        self.assertEqual(home.properties("root")["receiptService"], "Home Internet & TV")
 
     def test_same_content_different_message_has_same_content_hash(self):
         raw = {"name": "r.pdf", "data": pdf(), "content_type": "application/pdf"}

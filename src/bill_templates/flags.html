@@ -8,7 +8,7 @@
   {% if flagged %}<ul class="flag-list">
     {% for row, reason, category, day in flagged %}
     <li>
-      <div><strong><bdi>{{ row.vendor_name }}</bdi></strong> <span class="muted">{{ day or 'Undated' }}</span><p>{{ reason }}</p></div>
+      <div><strong><bdi>{{ row.vendor_name|bill_vendor_name(row.service) }}</bdi></strong> <span class="muted">{{ day or 'Undated' }}</span><p>{{ reason }}</p></div>
       <div class="flag-actions"><span class="badge attention">{{ category }}</span>{{ pdf(row) }}</div>
     </li>
     {% endfor %}

@@ -17,7 +17,7 @@ VENDORS = {
     '019': ('019 Mobile', ('019mobile', '019 mobile', '019')),
 }
 PERIOD_VENDORS = {'iec', 'mei-avivim', 'arnona-tel-aviv'}
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 MONEY = r'(-?\d[\d,]*\.\d{2})'
 DATE = r'\d{1,2}[./]\d{1,2}[./](?:20\d{2}|\d{2})(?!\d)'
 
@@ -47,6 +47,7 @@ class ParsedDocument:
     payment_date: date | None = None
     evidence: str = ''
     related_invoice: str | None = None
+    service: str | None = None
 
 
 def capture(pattern: str, text: str) -> str | None:
@@ -79,6 +80,17 @@ def ordered_period(pattern: str, text: str) -> tuple[date | None, date | None]:
     return None, None
 
 
+def cellcom_service(text: str) -> str | None:
+    """Classify by subscriber-detail headings, which identify the billed service."""
+    home = re.search(r'\b(?:TV פירוט למנוי סלקום|פירוט לאינטרנט ביתי)\b', text, re.I)
+    mobile = re.search(r'^\s*05\d-\d{7}[ \t]+פירוט למנוי[ \t]*$', text, re.M)
+    if home and not mobile:
+        return 'Home Internet & TV'
+    if mobile and not home:
+        return 'Mobile'
+    return None
+
+
 def parse_pdf(vendor: str, data: bytes, tessdata: str | None = None) -> ParsedDocument:
     import pymupdf
 
@@ -89,12 +101,13 @@ def parse_pdf(vendor: str, data: bytes, tessdata: str | None = None) -> ParsedDo
             ordered = page.get_text(sort=True)
             if vendor == 'icon-fitness' and not raw.strip() and len(doc) == 1:
                 return parse_icon_scan(pymupdf, page, tessdata)
+            service = cellcom_service('\n'.join(page.get_text() for page in doc[1:5])) if vendor == 'cellcom' else None
     except (RuntimeError, ValueError, IndexError):
         return ParsedDocument('unreadable')
-    return parse_page(vendor, raw, ordered)
+    return parse_page(vendor, raw, ordered, service=service)
 
 
-def parse_page(vendor: str, raw: str, ordered: str) -> ParsedDocument:
+def parse_page(vendor: str, raw: str, ordered: str, *, service: str | None = None) -> ParsedDocument:
     day = f'({DATE})'
     date_pair = day + r'[^\S\n]*-[^\S\n]*' + day
     if vendor == 'bezeq':
@@ -145,7 +158,7 @@ def parse_page(vendor: str, raw: str, ordered: str) -> ParsedDocument:
                               account=capture(r'(\d{6,})\s*:\s*מספר לקוח', raw),
                               issue_date=as_date(capture(day + r'\s*:\s*תאריך החשבון', raw)),
                               period_start=start, period_end=end, billed=amount, due=amount,
-                              evidence='Page 1 · statement total including VAT')
+                              evidence='Page 1 · statement total including VAT', service=service)
     if vendor == 'iec':
         amount = money(MONEY + r' \(ח"ש\) לתשלום כ"סה\b', ' '.join(ordered.split()))
         account = capture(r'(\d{6,})\s*:?\s*מספר חשבון חוזה', raw)

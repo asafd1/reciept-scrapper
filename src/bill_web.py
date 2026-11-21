@@ -10,7 +10,7 @@ import sqlite3
 from flask import Flask, abort, redirect, render_template, request, url_for
 
 from src.bill_queries import document_rows, history_page, read_dashboard, sync_status, vendor_names
-from src.bill_report import FAVICON, amount, anomaly_flags, bill_date, chartable_bills, trend_series
+from src.bill_report import FAVICON, amount, anomaly_flags, bill_date, bill_vendor_name, chartable_bills, trend_series
 
 
 TABS = (
@@ -45,6 +45,7 @@ def month_summary(bills):
 def create_app(database: Path) -> Flask:
     app = Flask(__name__, template_folder='bill_templates', static_folder='bill_static', static_url_path='/assets')
     app.jinja_env.filters['money'] = amount
+    app.jinja_env.filters['bill_vendor_name'] = bill_vendor_name
     app.jinja_env.globals['tabs'] = TABS
 
     @app.after_request
@@ -109,7 +110,7 @@ def create_app(database: Path) -> Flask:
         series = []
         for slug, basis, points, coordinates in trend_series(bills):
             line = ' '.join(f'{x:.1f},{y:.1f}' for x, y in coordinates)
-            series.append((names[slug], basis, points, coordinates, line))
+            series.append((bill_vendor_name(names[slug], points[0][2].get('service')), basis, points, coordinates, line))
         return render_template('vendors.html', active='vendors', title='Vendors over time',
                                series=series, names=names, vendor=vendor, failed=failed, start=start, end=end)
 

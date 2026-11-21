@@ -538,8 +538,7 @@ def _run(
 
                             filename, file_id = saved_file
                             error_handler.saved.append((sender, subject, message.get_received_date(),
-                                                        (vendor.display_name or "") if vendor else "",
-                                                        filename, file_id))
+                                                        receipt.vendor_name, filename, file_id))
                             error_handler.record_success()
                             message_saved = True
                             if message_complete:

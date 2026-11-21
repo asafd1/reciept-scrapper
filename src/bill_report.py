@@ -16,6 +16,10 @@ from src.bill_parsing import PERIOD_VENDORS, VENDORS, identify_vendor
 
 FOLDER = 'application/vnd.google-apps.folder'
 FAVICON = Path(__file__).with_name('bill_favicon.svg')
+SERVICE_LABELS = {
+    'Mobile': 'סלולר',
+    'Home Internet & TV': 'אינטרנט ביתי וטלוויזיה',
+}
 
 
 def sync_drive(drive, root: str, store) -> tuple[int, int, int]:
@@ -67,7 +71,7 @@ def chartable_bills(rows):
     for row in rows:
         if row['review_reason'] or not bill_date(row) or (row['billed_minor'] is None and row['due_minor'] is None):
             continue
-        key = (row['vendor'], row['account'], row['reference'])
+        key = (row['vendor'], row.get('service'), row['account'], row['reference'])
         if row['reference'] and key in seen:
             duplicates.append((row, 'Another PDF has the same bill reference. Check for a corrected or duplicate statement.'))
             continue
@@ -93,7 +97,7 @@ def anomaly_flags(bills):
     for row in sorted(bills, key=bill_date):
         vendor = row['vendor']
         basis = 'billed' if row['billed_minor'] is not None else 'due'
-        key = (vendor, row['account'], basis)
+        key = (vendor, row.get('service'), row['account'], basis)
         value = comparable_value(row)
         if value is None:
             continue
@@ -120,8 +124,8 @@ def trend_series(bills):
     for row in bills:
         basis = 'Billed' if row['billed_minor'] is not None else 'Amount due'
         value = row['billed_minor'] if basis == 'Billed' else row['due_minor']
-        series[(row['vendor'], row['account'], basis)].append((bill_date(row), value, row))
-    for (vendor, _, basis), points in series.items():
+        series[(row['vendor'], row.get('service'), row['account'], basis)].append((bill_date(row), value, row))
+    for (vendor, _service, _account, basis), points in series.items():
         points.sort(key=lambda point: point[0])
         earliest, latest = (date.fromisoformat(points[index][0]) for index in (0, -1))
         days = (latest - earliest).days
@@ -139,12 +143,16 @@ def vendor_trends(bills, vendor_names):
         dots = ''.join(f'<a {pdf_link_attributes(row)}><circle cx="{x:.1f}" cy="{y:.1f}" r="4">'
                        f'<title>{day} · {amount(value)} · Open PDF</title></circle></a>'
                        for (x, y), (day, value, row) in zip(coordinates, points))
-        name = escape(vendor_names[vendor])
+        name = escape(bill_vendor_name(vendor_names[vendor], points[0][2].get('service')))
         cards.append(f'<article class="trend" data-vendor="{vendor}"><h3><bdi>{name}</bdi> · {basis}</h3>'
                      f'<svg viewBox="0 0 360 95" role="img" aria-label="{name} bill trend">'
                      f'<polyline points="{line}" fill="none" stroke="currentColor" stroke-width="2"/>{dots}</svg>'
                      f'<small>{points[0][0]} to {points[-1][0]} · Latest {amount(points[-1][1])}</small></article>')
     return ''.join(cards)
+
+
+def bill_vendor_name(vendor_name, service):
+    return f'{vendor_name} · {SERVICE_LABELS.get(service, service)}' if service else vendor_name
 
 
 def amount(value):
@@ -175,7 +183,8 @@ def render_html(rows, failed=0, *, vendor_names=None):
     vendor_headers = ''.join(f'<th><bdi>{escape(name)}</bdi></th>' for name in vendor_names.values())
     empty_months = f'<tr><td colspan="{3 + len(VENDORS)}">No billed totals available.</td></tr>'
     alert_rows = ''.join(
-        f'<li data-vendor="{row["vendor"]}"><strong><bdi>{escape(vendor_names[row["vendor"]])}</bdi></strong> '
+        f'<li data-vendor="{row["vendor"]}"><strong><bdi>'
+        f'{escape(bill_vendor_name(vendor_names[row["vendor"]], row.get("service")))}</bdi></strong> '
         f'{escape(bill_date(row) or row["paid_on"] or "Undated")} · {escape(reason)} · {source_link(row)}</li>'
         for row, reason in sorted(flags, key=lambda entry: bill_date(entry[0]) or '', reverse=True)
     )
@@ -272,6 +281,7 @@ def source_link(row):
 
 
 def detail_row(row, vendor_name):
+    vendor_name = bill_vendor_name(vendor_name, row.get('service'))
     period = ' – '.join(value for value in (row['period_start'], row['period_end']) if value) or '—'
     displayed_date = row['issue_date'] or (row['paid_on'] if row['kind'] == 'receipt' else row['period_end']) or '—'
     if row['kind'] != 'receipt' and not row['issue_date'] and row['period_end']:
