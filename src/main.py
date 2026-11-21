@@ -190,9 +190,10 @@ def _process_unattended(config, dry_run, limit, verbose):
               default='bill-data', show_default=True)
 @click.option('--offline', is_flag=True, help='Render from the existing database without reading Drive.')
 @click.option('--no-html', is_flag=True, help='Update SQLite without writing an offline report.')
+@click.option('--all-years', is_flag=True, help='Import all years from Drive. The default is year to date.')
 @click.option('--backup', type=click.Path(path_type=Path, dir_okay=False),
               help='Write a consistent SQLite snapshot to a new file.')
-def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, backup: Path | None) -> None:
+def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, all_years: bool, backup: Path | None) -> None:
     """Update the bill database and optionally generate an offline HTML report."""
     from src.bill_report import sync_drive, write_report
     from src.bill_store import BillStore
@@ -218,13 +219,15 @@ def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, backu
                 gmail = cfg.gmail
                 client = GmailClient(gmail.credentials_secret, gmail.token_secret,
                                      gmail.bws_config_file, gmail.token_bws_config_file).authenticate()
-                imported, unchanged, failed = sync_drive(client.drive, cfg.drive.base_folder_id, store)
+                imported, unchanged, failed = sync_drive(client.drive, cfg.drive.base_folder_id, store,
+                                                         all_years=all_years)
             except ConnectionCheckError as exc:
                 raise click.ClickException(str(exc)) from None
             except Exception as exc:
                 raise click.ClickException(f'Drive import stopped ({type(exc).__name__}).') from None
             store.record_sync(failed)
-            click.echo(f'Drive files: {imported} imported, {unchanged} unchanged, {failed} failed.')
+            scope = 'all years' if all_years else 'year to date'
+            click.echo(f'Drive files ({scope}): {imported} imported, {unchanged} unchanged, {failed} failed.')
         if not no_html:
             write_report(report, store.report_rows(), failed, vendor_names=store.vendor_names())
             click.echo(f'Report: {report.resolve()}')

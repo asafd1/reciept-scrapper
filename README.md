@@ -15,7 +15,9 @@ Mei Avivim, Bezeq, Tel Aviv Arnona, Icon Fitness, and 019 Mobile PDFs into
 open `http://127.0.0.1:8088/`. Its four pages read SQLite on each request. Bill
 history supports vendor and date filters, shows 50 rows per page, and opens
 source PDFs in a new tab. The importer creates the database if needed and
-updates it in place on later runs.
+updates it in place on later runs. Drive imports default to January 1 through
+today and skip other top-level year folders. Existing history stays in SQLite.
+Use `bill-report --no-html --all-years` to import or refresh older bills.
 
 Reruns skip unchanged Drive files and collapse identical PDFs. The report keeps
 invoice totals, amounts due, and recorded payments separate. It excludes payment

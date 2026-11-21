@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from src.bill_parsing import PARSER_VERSION, VENDORS, parse_pdf
-from src.bill_queries import document_rows
+from src.bill_queries import DOCUMENT_DATE, document_rows
 
 
 SCHEMA = """
@@ -72,17 +72,33 @@ class BillStore:
                   AND d.kind != 'ocr unavailable'
         ''', (file_id, version, name, url, PARSER_VERSION)).fetchone() is not None
 
-    def import_file(self, file_id: str, name: str, url: str, version: str, vendor: str, data: bytes):
+    def import_file(self, file_id: str, name: str, url: str, version: str, vendor: str, data: bytes, *,
+                    date_range: tuple[date, date] | None = None, fallback_date: date | None = None) -> bool:
         digest = hashlib.sha256(data).hexdigest()
         with self.connection:
             # Reserve the writer before looking up content identity, so concurrent imports
             # cannot both treat the same hash as a new document.
             self.connection.execute('BEGIN IMMEDIATE')
-            document = self.connection.execute('SELECT * FROM documents WHERE sha256 = ?', (digest,)).fetchone()
+            document = self.connection.execute(f'''
+                SELECT d.*, {DOCUMENT_DATE} AS effective_date
+                FROM documents d LEFT JOIN payments p ON p.document_id = d.id
+                WHERE d.sha256 = ?
+            ''', (digest,)).fetchone()
             if document and document['vendor'] != vendor:
                 raise ValueError('Identical PDF matched conflicting vendor names')
+            parsed = None
             if document is None or document['parser_version'] != PARSER_VERSION or document['kind'] == 'ocr unavailable':
                 parsed = parse_pdf(vendor, data, self.tessdata)
+            if date_range:
+                if parsed is not None:
+                    effective_date = (parsed.payment_date if parsed.kind == 'receipt'
+                                      else parsed.issue_date or parsed.period_end)
+                else:
+                    effective_date = date.fromisoformat(document['effective_date']) if document['effective_date'] else None
+                effective_date = effective_date or fallback_date
+                if effective_date is None or not date_range[0] <= effective_date <= date_range[1]:
+                    return False
+            if parsed is not None:
                 review = None
                 if parsed.kind == 'annual summary':
                     pass
@@ -123,6 +139,7 @@ class BillStore:
                 ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id, name=excluded.name,
                     url=excluded.url, version=excluded.version
             ''', (file_id, document_id, name, url, version))
+        return True
 
     def report_rows(self):
         return document_rows(self.connection)

@@ -22,7 +22,9 @@ SERVICE_LABELS = {
 }
 
 
-def sync_drive(drive, root: str, store) -> tuple[int, int, int]:
+def sync_drive(drive, root: str, store, *, all_years: bool = False) -> tuple[int, int, int]:
+    today = date.today()
+    date_range = None if all_years else (today.replace(month=1, day=1), today)
     folders = [(root, None)]
     seen = set()
     imported = unchanged = failed = 0
@@ -35,15 +37,24 @@ def sync_drive(drive, root: str, store) -> tuple[int, int, int]:
         while True:
             result = drive.files().list(
                 q=f"'{folder}' in parents and trashed = false", pageSize=1000, pageToken=page_token,
-                fields='nextPageToken,files(id,name,mimeType,md5Checksum,version)',
+                fields='nextPageToken,files(id,name,mimeType,md5Checksum,version,appProperties,createdTime)',
             ).execute(num_retries=3)
             for item in result.get('files', []):
                 mime = item['mimeType']
-                vendor = identify_vendor(item['name']) or inherited_vendor
+                name = item['name']
+                vendor = identify_vendor(name) or inherited_vendor
                 if mime == FOLDER:
+                    if (date_range and folder == root and len(name) == 4 and name.isascii()
+                            and name.isdecimal() and name != str(today.year)):
+                        continue
                     folders.append((item['id'], vendor))
-                elif vendor and (mime == 'application/pdf' or item['name'].lower().endswith('.pdf')):
-                    file_id, name = item['id'], item['name']
+                elif vendor and (mime == 'application/pdf' or name.lower().endswith('.pdf')):
+                    properties = item.get('appProperties', {})
+                    receipt_date = drive_date(properties.get('receiptDate'))
+                    if (date_range and properties.get('receiptDateSource') == 'document' and receipt_date
+                            and not date_range[0] <= receipt_date <= date_range[1]):
+                        continue
+                    file_id = item['id']
                     version = item.get('md5Checksum') or item.get('version') or ''
                     url = f'https://drive.google.com/file/d/{quote(file_id, safe="")}/view'
                     if version and store.is_current(file_id, version, name, url):
@@ -51,14 +62,23 @@ def sync_drive(drive, root: str, store) -> tuple[int, int, int]:
                         continue
                     try:
                         data = drive.files().get_media(fileId=file_id).execute(num_retries=3)
-                        store.import_file(file_id, name, url, version, vendor, data)
-                        imported += 1
+                        if store.import_file(file_id, name, url, version, vendor, data,
+                                             date_range=date_range,
+                                             fallback_date=receipt_date or drive_date(item.get('createdTime'))):
+                            imported += 1
                     except (HttpError, ValueError):
                         failed += 1
             page_token = result.get('nextPageToken')
             if not page_token:
                 break
     return imported, unchanged, failed
+
+
+def drive_date(value: str | None) -> date | None:
+    try:
+        return date.fromisoformat(value[:10]) if value else None
+    except ValueError:
+        return None
 
 
 def bill_date(row):

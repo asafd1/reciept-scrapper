@@ -34,7 +34,9 @@ can read the bills. For access outside a trusted network, keep the localhost bin
 and use the SSH tunnel or an authenticated HTTPS reverse proxy.
 
 The first run creates `/var/lib/receipt-scraper-bills/bills.sqlite3`. Reruns update
-it in place and skip unchanged files. The Flask web service queries SQLite
+it in place and skip unchanged files. Scheduled imports cover January 1 through
+today and leave existing history in place. A manual `bill-report --all-years`
+import can refresh older bills. The Flask web service queries SQLite
 read-only and renders each page on request. No generated report is needed.
 For an existing dashboard installation, redeploy and rerun the setup script
 with the same `--bind` option, if any, to update the scheduled command and
