@@ -6,6 +6,41 @@ fails, the CLI pauses for approval to use AI and Playwright to learn or repair a
 vendor recipe, verifies it in a fresh session, saves it, and resumes the current
 message.
 
+## Recurring bill dashboard
+
+Run `python -m src.main bill-report --no-html` after installing the requirements. It reads
+the configured receipts folder and imports recognized Ituran, Cellcom, IEC,
+Mei Avivim, Bezeq, Tel Aviv Arnona, Icon Fitness, and 019 Mobile PDFs into
+`bill-data/bills.sqlite3`. Start the dashboard with `python -m src.bill_web` and
+open `http://127.0.0.1:8088/`. Its four pages read SQLite on each request. Bill
+history supports vendor and date filters, shows 50 rows per page, and opens
+source PDFs in a new tab. The importer creates the database if needed and
+updates it in place on later runs.
+
+Reruns skip unchanged Drive files and collapse identical PDFs. The report keeps
+invoice totals, amounts due, and recorded payments separate. It excludes payment
+receipts and amounts due without a separate billed total from the monthly billed
+sum. Review flags include ambiguous extractions, possible duplicate invoices,
+and changes of any size for Ituran and Icon Fitness, at least 20% for telecom
+bills, and at least 35% per billing day for IEC, Mei Avivim and Arnona. Bezeq
+annual summaries appear in the document history without adding to monthly totals.
+For a standalone HTML export from the existing database, run `python -m src.main
+bill-report --offline`. Both commands accept `--data-dir`.
+
+Icon Fitness scans use local OCR. Put Tesseract's `eng.traineddata` in the
+`tessdata` subfolder of the data directory or set `TESSDATA_PREFIX` to an existing
+Tesseract language data directory. Scans awaiting OCR are retried on the next
+Drive import.
+
+Use `--backup PATH` with a new dated filename to create a consistent SQLite
+snapshot. Copy snapshots to another device. To verify a restore, put a snapshot
+named `bills.sqlite3` in an empty directory and run
+`python -m src.main bill-report --offline --data-dir PATH`. The HTML contains
+private bill amounts and Drive links, so store and share it accordingly.
+
+For scheduled imports and the live web service on Linux, see the
+[dashboard setup](docs/LINUX_DEPLOYMENT.md#recurring-bill-dashboard).
+
 ## Setup (PowerShell)
 
 ```powershell

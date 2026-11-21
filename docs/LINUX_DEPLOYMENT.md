@@ -2,6 +2,47 @@
 
 The default target is the `scraper` alias in your local SSH configuration. SSH selects its hostname, user, and key automatically. The examples use `/opt/receipt-scraper` and a dedicated `receipt-scraper` account. System provisioning requires sudo. Do not enable the timer until the supervised checks below pass.
 
+## Recurring bill dashboard
+
+Deploy from Windows with `./scripts/Deploy-Linux.ps1`. On the Linux host, run:
+
+```sh
+sudo bash /opt/receipt-scraper/scripts/Setup-BillDashboard.sh
+```
+
+The script requires the existing scraper service and its Bitwarden runtime
+credential. It installs English OCR support if needed, runs the bill import from
+Drive, appends the bill import to the existing scraper service, and starts
+and checks the dashboard web service. The initial import does not run Gmail
+processing. The existing timer schedule stays in effect. If you previously added
+the bill-report command to the scraper service manually, remove that dashboard
+drop-in before running setup so the command only runs once.
+
+The default listener is private to the host. From another computer, run
+`ssh -N -L 8088:127.0.0.1:8088 scraper` and open `http://127.0.0.1:8088/`.
+
+For direct browser access on a trusted LAN, run `ip -br -4 addr show scope global`
+on the server. Set `LAN_IP` to the address of its LAN interface, without the
+subnet suffix, then run:
+
+```sh
+sudo bash /opt/receipt-scraper/scripts/Setup-BillDashboard.sh --bind "$LAN_IP"
+```
+
+Open `http://<server-lan-ip>:8088/`. Anyone who can reach the direct HTTP listener
+can read the bills. For access outside a trusted network, keep the localhost bind
+and use the SSH tunnel or an authenticated HTTPS reverse proxy.
+
+The first run creates `/var/lib/receipt-scraper-bills/bills.sqlite3`. Reruns update
+it in place and skip unchanged files. The Flask web service queries SQLite
+read-only and renders each page on request. No generated report is needed.
+For an existing dashboard installation, redeploy and rerun the setup script
+with the same `--bind` option, if any, to update the scheduled command and
+restart the web service.
+
+Use `bill-report --offline --no-html --backup PATH` to make a database snapshot
+and store it off the host. Omit `--no-html` if you also want a standalone report.
+
 ## Provisioning
 
 On the host, install Python 3 with venv, pip, and Playwright's Chromium operating-system dependencies using the distribution's package manager. For Debian/Ubuntu, for example:
