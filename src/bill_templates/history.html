@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% from 'components.html' import pdf, dashboard_filters %}
+{% block subtitle %}<p>Browse the imported bills, payment receipts, and summaries from Drive.</p>{% endblock %}
+{% block content %}
+{{ dashboard_filters('history', start, end, names, vendor) }}
+{% if rows %}
+<section class="card section history">
+  <nav class="pagination" aria-label="Document pages">
+    <span>Showing {{ offset + 1 }}–{{ offset + rows|length }} of {{ total }} documents</span>
+    <div>
+      {% if page > 1 %}<a href="{{ url_for('history', vendor=vendor or None, start=start, end=end, page=page-1) }}" rel="prev">Previous</a>{% else %}<span aria-disabled="true">Previous</span>{% endif %}
+      {% if page < pages %}<a href="{{ url_for('history', vendor=vendor or None, start=start, end=end, page=page+1) }}" rel="next">Next</a>{% else %}<span aria-disabled="true">Next</span>{% endif %}
+    </div>
+  </nav>
+  <div class="table-scroll"><table id="document-history">
+    <thead><tr><th>Vendor</th><th>Bill / payment date</th><th>Billing period</th><th>Type</th><th class="number">Billed</th><th class="number">Due</th><th class="number">Payment recorded</th><th>Source</th></tr></thead>
+    <tbody>{% for row in rows %}
+    <tr><th scope="row"><bdi>{{ row.vendor_name }}</bdi></th>
+      <td>{% if row.issue_date %}{{ row.issue_date }}{% elif row.kind == 'receipt' %}{{ row.paid_on or '—' }}{% elif row.period_end %}{{ row.period_end }} <small>(period end)</small>{% else %}—{% endif %}</td>
+      <td>{{ row.period_start or '' }}{% if row.period_start and row.period_end %} – {% endif %}{{ row.period_end or ('—' if not row.period_start else '') }}</td>
+      <td>{{ row.kind|title }}</td><td class="number">{{ row.billed_minor|money }}</td><td class="number">{{ row.due_minor|money }}</td>
+      <td class="number">{{ row.paid_minor|money }}{% if row.paid_on and row.kind != 'receipt' %}<small>{{ row.paid_on }}</small>{% endif %}</td><td>{{ pdf(row) }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% else %}<p class="empty card">No documents for this selection.</p>{% endif %}
+{% endblock %}

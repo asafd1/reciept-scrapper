@@ -15,6 +15,8 @@ import os
 import re
 import sys
 from email.utils import parseaddr
+from contextlib import closing
+from pathlib import Path
 
 import click
 
@@ -180,6 +182,57 @@ def _process_unattended(config, dry_run, limit, verbose):
         logging.getLogger(__name__).error("Unattended summary delivery failed or is not configured")
     if critical or handler.failed or not delivered:
         raise click.exceptions.Exit(1)
+
+
+@cli.command('bill-report')
+@click.option('--config', '-c', default='config/config.yaml', show_default=True)
+@click.option('--data-dir', type=click.Path(path_type=Path, file_okay=False),
+              default='bill-data', show_default=True)
+@click.option('--offline', is_flag=True, help='Render from the existing database without reading Drive.')
+@click.option('--no-html', is_flag=True, help='Update SQLite without writing an offline report.')
+@click.option('--backup', type=click.Path(path_type=Path, dir_okay=False),
+              help='Write a consistent SQLite snapshot to a new file.')
+def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, backup: Path | None) -> None:
+    """Update the bill database and optionally generate an offline HTML report."""
+    from src.bill_report import sync_drive, write_report
+    from src.bill_store import BillStore
+
+    database = data_dir / 'bills.sqlite3'
+    report = data_dir / 'report.html'
+    if offline and not database.is_file():
+        raise click.ClickException('Run a Drive import before generating an offline report.')
+    if backup and (backup.exists() or backup.resolve() in {database.resolve(), report.resolve()}):
+        raise click.ClickException('Choose a new path for the backup.')
+    failed = 0
+    try:
+        cfg = load_config(config) if not offline or Path(config).is_file() else None
+        registry = VendorRegistry(cfg.vendors.directory) if cfg else None
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f'Could not load bill report configuration ({type(exc).__name__}).') from None
+    with closing(BillStore(database)) as store:
+        if registry:
+            store.update_vendor_names({slug: vendor.display_name or vendor.name
+                                       for slug, vendor in registry.vendors.items()})
+        if not offline:
+            try:
+                gmail = cfg.gmail
+                client = GmailClient(gmail.credentials_secret, gmail.token_secret,
+                                     gmail.bws_config_file, gmail.token_bws_config_file).authenticate()
+                imported, unchanged, failed = sync_drive(client.drive, cfg.drive.base_folder_id, store)
+            except ConnectionCheckError as exc:
+                raise click.ClickException(str(exc)) from None
+            except Exception as exc:
+                raise click.ClickException(f'Drive import stopped ({type(exc).__name__}).') from None
+            store.record_sync(failed)
+            click.echo(f'Drive files: {imported} imported, {unchanged} unchanged, {failed} failed.')
+        if not no_html:
+            write_report(report, store.report_rows(), failed, vendor_names=store.vendor_names())
+            click.echo(f'Report: {report.resolve()}')
+        if backup:
+            store.backup(backup)
+            click.echo(f'Backup: {backup.resolve()}')
+    if failed:
+        raise click.ClickException('Some Drive files failed. Rerun to retry those files.')
 
 
 @cli.command("validate-config")

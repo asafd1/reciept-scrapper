@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% from 'components.html' import dashboard_filters %}
+{% block subtitle %}<p>Compare a vendor’s charges over time. Select a point to open the original PDF.</p>{% endblock %}
+{% block content %}
+{{ dashboard_filters('vendors', start, end, names, vendor) }}
+<div class="trend-grid">
+  {% for name, basis, points, coordinates, line in series %}
+  <article class="card section trend">
+    <div class="section-heading"><h2><bdi>{{ name }}</bdi></h2><span class="badge">{{ basis }}</span></div>
+    <div class="trend-value"><strong>{{ points[-1][1]|money }}</strong><small>Latest {{ basis|lower }}</small></div>
+    <svg viewBox="0 0 360 95" aria-label="{{ name }} trend">
+      <polyline points="{{ line }}"/>
+      {% for day, value, row in points %}
+      <a href="{{ row.url }}" target="_blank" rel="noopener noreferrer" aria-label="Open PDF for {{ day }}: {{ value|money }}">
+        <circle cx="{{ coordinates[loop.index0][0] }}" cy="{{ coordinates[loop.index0][1] }}" r="4"><title>{{ day }} · {{ value|money }}</title></circle>
+      </a>
+      {% endfor %}
+    </svg>
+    <div class="trend-dates"><span>{{ points[0][0] }}</span><span>{{ points[-1][0] }}</span></div>
+  </article>
+  {% else %}<p class="card empty">No bills for this selection.</p>{% endfor %}
+</div>
+{% if series %}<p><a href="{{ url_for('history', vendor=vendor or none, start=start, end=end) }}">View bills in history →</a></p>{% endif %}
+{% endblock %}

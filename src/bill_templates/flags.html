@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% from 'components.html' import pdf, dashboard_filters %}
+{% block subtitle %}<p>Review unusual charges, possible duplicates, and documents that need a closer look.</p>{% endblock %}
+{% block content %}
+{{ dashboard_filters('flags', start, end, names, vendor) }}
+<section class="card section">
+  <div class="section-heading"><h2>For review</h2><span class="badge">{{ flagged|length }}</span></div>
+  {% if flagged %}<ul class="flag-list">
+    {% for row, reason, category, day in flagged %}
+    <li>
+      <div><strong><bdi>{{ row.vendor_name }}</bdi></strong> <span class="muted">{{ day or 'Undated' }}</span><p>{{ reason }}</p></div>
+      <div class="flag-actions"><span class="badge attention">{{ category }}</span>{{ pdf(row) }}</div>
+    </li>
+    {% endfor %}
+  </ul>{% else %}<p>No flags for this selection.</p>{% endif %}
+</section>
+{% endblock %}

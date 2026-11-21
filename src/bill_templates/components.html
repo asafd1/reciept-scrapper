@@ -1,0 +1,24 @@
+{% macro vendor_picker(names, selected) -%}
+<label>Vendor
+  <select name="vendor">
+    <option value="">All vendors</option>
+    {% for slug, name in names.items() %}
+    <option value="{{ slug }}" dir="auto"{% if slug == selected %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+</label>
+{%- endmacro %}
+
+{% macro dashboard_filters(endpoint, start, end, names=none, vendor='') -%}
+<form class="filters" method="get" action="{{ url_for(endpoint) }}" aria-label="Filter by timeframe">
+  {% if names is not none %}{{ vendor_picker(names, vendor) }}{% endif %}
+  <label>From <input type="date" name="start" value="{{ start or '' }}"></label>
+  <label>To <input type="date" name="end" value="{{ end or '' }}"></label>
+  <button type="submit">Apply</button>
+  {% if vendor or start or end %}<a href="{{ url_for(endpoint) }}">Clear filters</a>{% endif %}
+</form>
+{%- endmacro %}
+
+{% macro pdf(row) -%}
+<a class="pdf" href="{{ row.url }}" target="_blank" rel="noopener noreferrer" title="{{ row.filename }}">Open PDF <span aria-hidden="true">↗</span></a>
+{%- endmacro %}

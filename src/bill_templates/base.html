@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · Recurring bills</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('favicon') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('summary') }}"><img src="{{ url_for('favicon') }}" alt="" width="32" height="32"> Recurring bills</a>
+    <nav class="navigation" aria-label="Dashboard">
+      {% for endpoint, label, icon in tabs %}
+      <a href="{{ url_for(endpoint, start=start or none, end=end or none) }}"{% if active == endpoint %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          {% if icon == 'summary' %}<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+          {% elif icon == 'trend' %}<path d="M3 3v18h18M6 15l4-5 4 3 6-7"/>
+          {% elif icon == 'flag' %}<path d="M5 21V4c5-4 9 4 14 0v11c-5 4-9-4-14 0"/>
+          {% else %}<path d="M5 4h14v16l-3-2-4 2-4-2-3 2zM9 8h6m-6 4h6"/>{% endif %}
+        </svg>
+        {{ label }}
+      </a>
+      {% endfor %}
+    </nav>
+  </aside>
+  <main>
+    <header class="page-header"><h1>{{ title }}</h1>{% block subtitle %}{% endblock %}</header>
+    {% if failed %}<p class="notice" role="status">{{ failed }} Drive files failed to import. Totals may be incomplete.</p>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

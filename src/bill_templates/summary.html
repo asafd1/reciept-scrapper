@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% from 'components.html' import dashboard_filters %}
+{% block subtitle %}<p>See what was billed each month and how it breaks down by vendor.</p>{% endblock %}
+{% block content %}
+{{ dashboard_filters('summary', start, end) }}
+{% if latest %}
+{% set month, total, counts, delta, partial = latest %}
+{% set count = counts.values()|sum %}
+<section class="metrics" aria-label="Latest billing month">
+  <article class="card metric"><span>Latest month billed</span><strong>{{ total|money }}</strong><small>{{ month }}{% if partial %} · Month in progress{% endif %}</small></article>
+  <article class="card metric"><span>Change from previous month</span><strong>{% if delta is not none and delta > 0 %}+{% endif %}{{ delta|money }}</strong><small>{% if delta is none %}No prior-month bills in this timeframe{% elif start or end %}Based on bills in this timeframe{% elif partial %}Partial month compared with prior month{% else %}Based on imported bills{% endif %}</small></article>
+  <article class="card metric">
+    <span>Bills in latest month</span>
+    <div class="bill-count">
+      <button type="button" aria-label="{{ count }} bills, breakdown by vendor" aria-describedby="bill-count-tooltip">{{ count }}</button>
+      <div id="bill-count-tooltip" class="bill-count-tooltip" role="tooltip">
+        <ul>
+          {% for slug, name in names.items() if counts[slug] %}
+          <li><bdi>{{ name }}</bdi><strong>{{ counts[slug] }}</strong></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+    <small>With a recorded billed amount</small>
+  </article>
+</section>
+<section class="card section">
+  <h2>Monthly trend</h2>
+  <div class="monthly-chart">
+    {% for month, total, subtotals, width in months %}
+    <div class="month"><span>{{ month }}</span><meter min="0" max="100" value="{{ width }}" aria-label="{{ month }} billed magnitude"></meter><strong>{{ total|money }}</strong></div>
+    {% endfor %}
+  </div>
+</section>
+<section class="card section">
+  <h2>Billed by vendor</h2>
+  <p>Grouped by issue month, or billing period end when the issue date is missing. Only documents with a billed amount contribute to these totals.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Month</th><th class="number">Total</th>{% for name in names.values() %}<th class="number"><bdi>{{ name }}</bdi></th>{% endfor %}</tr></thead>
+    <tbody>{% for month, total, subtotals, width in months %}
+    <tr><th scope="row">{{ month }}</th><td class="number">{{ total|money }}</td>{% for slug in names %}<td class="number">{{ subtotals.get(slug)|money }}</td>{% endfor %}</tr>
+    {% endfor %}</tbody>
+  </table></div>
+</section>
+{% else %}<p class="card empty">No billed totals for this timeframe.</p>{% endif %}
+{% endblock %}
