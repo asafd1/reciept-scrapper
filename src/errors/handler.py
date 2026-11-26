@@ -131,11 +131,13 @@ class ErrorHandler:
             logger.warning("[ErrorHandler] Notification email not configured")
             return False
 
-        subject = (
-            "Receipt Scraper: Critical Error"
-            if critical_error
-            else f"Receipt Scraper: Processing Complete ({self.failed} errors)"
-        )
+        if critical_error:
+            subject = "Receipt Scraper: Critical Error"
+        else:
+            result = f"found {self.successful} receipts" if self.successful else "no receipts found"
+            subject = f"Receipt Scraper: {result}"
+            if self.failed:
+                subject += f" ({self.failed} errors)"
         body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
         body = f"Gmail date filters: {self._range_text()}\n\n" + body
         html_body = self._details_html(body)

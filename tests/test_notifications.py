@@ -44,10 +44,23 @@ class NotificationTests(unittest.TestCase):
         payload = kwargs["json"]
         self.assertEqual(payload["from"], "Receipts <alerts@example.com>")
         self.assertEqual(payload["to"], ["recipient@example.com"])
-        self.assertEqual(payload["subject"], "Receipt Scraper: Processing Complete (2 errors)")
+        self.assertEqual(payload["subject"], "Receipt Scraper: no receipts found (2 errors)")
         self.assertRegex(payload["text"], r"Failed\s+: 2")
         self.assertIn("accepted by Resend", " ".join(logs.output))
         self.assertNotIn("re_test-secret", " ".join(logs.output))
+
+    def test_summary_subject_reflects_receipt_and_error_counts(self):
+        for successful, failed, subject in (
+            (0, 0, "Receipt Scraper: no receipts found"),
+            (3, 0, "Receipt Scraper: found 3 receipts"),
+            (0, 2, "Receipt Scraper: no receipts found (2 errors)"),
+            (3, 2, "Receipt Scraper: found 3 receipts (2 errors)"),
+        ):
+            with self.subTest(successful=successful, failed=failed):
+                self.handler.successful = successful
+                self.handler.failed = failed
+                self.handler.send_notification(unattended=True)
+                self.assertEqual(self.http.call_args.kwargs["json"]["subject"], subject)
 
     def test_optional_tables_escape_fields_and_include_links(self):
         self.handler.date_parts = ["after:2026/01/01", "before:2026/02/01"]
