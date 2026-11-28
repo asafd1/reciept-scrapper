@@ -75,7 +75,8 @@ class BillStore:
         ''', (file_id, version, name, url, PARSER_VERSION)).fetchone() is not None
 
     def import_file(self, file_id: str, name: str, url: str, version: str, vendor: str, data: bytes, *,
-                    date_range: tuple[date, date] | None = None, fallback_date: date | None = None) -> bool:
+                    date_range: tuple[date, date] | None = None, fallback_date: date | None = None,
+                    allow_period_carryover: bool = True) -> bool:
         digest = hashlib.sha256(data).hexdigest()
         with self.connection:
             # Reserve the writer before looking up content identity, so concurrent imports
@@ -101,7 +102,7 @@ class BillStore:
                     period_start = date.fromisoformat(document['period_start']) if document['period_start'] else None
                 effective_date = effective_date or fallback_date
                 # A bill issued in December can cover the first period of the new year.
-                covers_start = (vendor == 'arnona-tel-aviv' and period_start is not None
+                covers_start = (allow_period_carryover and vendor == 'arnona-tel-aviv' and period_start is not None
                                 and date_range[0] <= period_start <= date_range[1]
                                 and effective_date is not None and effective_date < date_range[0])
                 if not covers_start and (effective_date is None or not date_range[0] <= effective_date <= date_range[1]):

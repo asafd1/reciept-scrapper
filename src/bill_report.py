@@ -23,10 +23,15 @@ SERVICE_LABELS = {
 
 
 def sync_drive(drive, root: str, store, *, all_years: bool = False,
-               lookback_days: int = 0) -> tuple[int, int, int]:
+               lookback_days: int = 0, year: int | None = None) -> tuple[int, int, int]:
     today = date.today()
-    start = min(today.replace(month=1, day=1), today - timedelta(days=lookback_days))
-    date_range = None if all_years else (start, today)
+    if all_years:
+        date_range = None
+    elif year is not None:
+        date_range = (date(year, 1, 1), date(year, 12, 31))
+    else:
+        start = min(today.replace(month=1, day=1), today - timedelta(days=lookback_days))
+        date_range = (start, today)
     folders = [(root, None)]
     seen = set()
     imported = unchanged = failed = 0
@@ -47,14 +52,16 @@ def sync_drive(drive, root: str, store, *, all_years: bool = False,
                 vendor = identify_vendor(name) or inherited_vendor
                 if mime == FOLDER:
                     if (date_range and folder == root and len(name) == 4 and name.isascii()
-                            and name.isdecimal() and not start.year <= int(name) <= today.year):
+                            and name.isdecimal() and not date_range[0].year <= int(name) <= date_range[1].year):
                         continue
                     folders.append((item['id'], vendor))
                 elif vendor and (mime == 'application/pdf' or name.lower().endswith('.pdf')):
                     properties = item.get('appProperties', {})
                     receipt_date = drive_date(properties.get('receiptDate'))
+                    allow_period_carryover = year is None and vendor == 'arnona-tel-aviv'
                     if (date_range and properties.get('receiptDateSource') == 'document' and receipt_date
-                            and (receipt_date > today or (receipt_date < start and vendor != 'arnona-tel-aviv'))):
+                            and (receipt_date > date_range[1]
+                                 or (receipt_date < date_range[0] and not allow_period_carryover))):
                         continue
                     file_id = item['id']
                     version = item.get('md5Checksum') or item.get('version') or ''
@@ -66,6 +73,7 @@ def sync_drive(drive, root: str, store, *, all_years: bool = False,
                         data = drive.files().get_media(fileId=file_id).execute(num_retries=3)
                         if store.import_file(file_id, name, url, version, vendor, data,
                                              date_range=date_range,
+                                             allow_period_carryover=allow_period_carryover,
                                              fallback_date=receipt_date or drive_date(item.get('createdTime'))):
                             imported += 1
                     except (HttpError, ValueError):

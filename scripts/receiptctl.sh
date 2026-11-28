@@ -9,7 +9,8 @@ Usage: receiptctl COMMAND
   status               Show the scraper, dashboard, and next scheduled run
   logs [-f]            Show recent scraper and dashboard logs, or follow live
   run                  Collect Gmail receipts, import Drive bills, and send the summary
-  import [--all-years]  Import Drive bills from January 1 of this year through today by default
+  import [--year YYYY | --all-years]
+                       Import Drive bills from January 1 of this year through today by default
   restart-web          Restart the dashboard web service
 EOF
 }
@@ -56,8 +57,9 @@ case "$command" in
         exec sudo systemctl start "$scraper"
         ;;
     import)
-        case "$#:${1-}" in
-            0:|1:--all-years) ;;
+        case "$#:${1-}:${2-}" in
+            2:--year:0000) invalid_usage ;;
+            0::|1:--all-years:|2:--year:[0-9][0-9][0-9][0-9]) ;;
             *) invalid_usage ;;
         esac
         exec sudo systemd-run --wait --collect --pipe \

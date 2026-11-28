@@ -220,10 +220,16 @@ def _check_recurring_bills(drive, cfg, data_dir, handler) -> bool:
 @click.option('--offline', is_flag=True, help='Render from the existing database without reading Drive.')
 @click.option('--no-html', is_flag=True, help='Update SQLite without writing an offline report.')
 @click.option('--all-years', is_flag=True, help='Import all years from Drive. The default is year to date.')
+@click.option('--year', type=click.IntRange(1, 9999), metavar='YYYY', help='Import a single calendar year from Drive.')
 @click.option('--backup', type=click.Path(path_type=Path, dir_okay=False),
               help='Write a consistent SQLite snapshot to a new file.')
-def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, all_years: bool, backup: Path | None) -> None:
+def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, all_years: bool,
+                year: int | None, backup: Path | None) -> None:
     """Update the bill database and optionally generate an offline HTML report."""
+    if all_years and year is not None:
+        raise click.UsageError('Use either --year or --all-years.')
+    if offline and year is not None:
+        raise click.UsageError('--year requires a Drive import.')
     from src.bill_report import sync_drive, write_report
     from src.bill_store import BillStore
 
@@ -249,13 +255,15 @@ def bill_report(config: str, data_dir: Path, offline: bool, no_html: bool, all_y
                 client = GmailClient(gmail.credentials_secret, gmail.token_secret,
                                      gmail.bws_config_file, gmail.token_bws_config_file).authenticate()
                 imported, unchanged, failed = sync_drive(client.drive, cfg.drive.base_folder_id, store,
-                                                         all_years=all_years)
+                                                          all_years=all_years, year=year)
             except ConnectionCheckError as exc:
                 raise click.ClickException(str(exc)) from None
             except Exception as exc:
                 raise click.ClickException(f'Drive import stopped ({type(exc).__name__}).') from None
             store.record_sync(failed)
             scope = 'all years' if all_years else 'year to date'
+            if year is not None:
+                scope = f'{year:04d}'
             click.echo(f'Drive files ({scope}): {imported} imported, {unchanged} unchanged, {failed} failed.')
         if not no_html:
             write_report(report, store.report_rows(), failed, vendor_names=store.vendor_names())

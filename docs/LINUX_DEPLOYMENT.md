@@ -9,7 +9,7 @@ The default target is the `scraper` alias in your local SSH configuration. SSH s
 | Deploy from Windows | `./scripts/Deploy-Linux.ps1` | Copies application, configuration, and unit files and installs Python dependencies. |
 | Set up on Linux | `receiptctl setup` | Installs or updates the scraper and dashboard services and the daily timer. Restarts the dashboard and activates the timer. |
 | Deploy and set up from Windows | `./scripts/Deploy-Linux.ps1 --setup` | Deploys, then opens an SSH terminal to run setup with sudo. |
-| Import on Linux | `receiptctl import` | Imports Drive bills from January 1 of this year through today. Add `--all-years` to backfill. |
+| Import on Linux | `receiptctl import` | Imports Drive bills from January 1 of this year through today. Use `--year YYYY` for one calendar year or `--all-years` to backfill across years. |
 | Run now on Linux | `receiptctl run` | Collects Gmail receipts, refreshes SQLite from Drive, and sends the daily summary. |
 
 For the first standalone setup, use the deployed script directly. Setup installs
@@ -44,9 +44,11 @@ and use the SSH tunnel or an authenticated HTTPS reverse proxy.
 
 The first run creates `/var/lib/receipt-scraper-bills/bills.sqlite3`. Reruns update
 it in place and skip unchanged files. The daily scraper imports bills before
-sending its email. It covers the current year and looks back into the previous
-year when needed for cadence checks. A manual `bill-report --all-years`
-import can refresh older bills. The Flask web service queries SQLite
+sending its email. It covers the current year and uses the largest vendor
+`recurring_bill_days` setting to look back farther when needed for overdue
+checks. For a manual backfill, `receiptctl import --year 2025` selects bills dated
+from January 1 through December 31, 2025, and `receiptctl import --all-years`
+scans across years. The Flask web service queries SQLite
 read-only and renders each page on request. No generated report is needed.
 
 Use `bill-report --offline --no-html --backup PATH` to make a database snapshot
@@ -62,7 +64,7 @@ appears first in `command -v receiptctl`, use `/usr/local/bin/receiptctl`.
 | `receiptctl status` | Show the scraper, dashboard, and timer status. |
 | `receiptctl logs` | Show the last 60 journal entries. Add `-f` to follow live. |
 | `receiptctl run` | Collect Gmail receipts, import Drive bills, and send the summary. |
-| `receiptctl import` | Import Drive bills from January 1 of this year through today. Add `--all-years` to backfill. |
+| `receiptctl import` | Import Drive bills from January 1 of this year through today. Use `--year YYYY` or `--all-years` to backfill. |
 | `receiptctl restart-web` | Restart the dashboard web service. |
 
 ## Provisioning

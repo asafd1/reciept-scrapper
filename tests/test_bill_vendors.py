@@ -5,9 +5,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from click.testing import CliRunner
+
 from src.bill_parsing import ParsedDocument, cellcom_service, identify_vendor, parse_page
 from src.bill_report import FOLDER, anomaly_flags, chartable_bills, recurring_bill_warnings, sync_drive, trend_series
 from src.bill_store import BillStore
+from src.main import cli
 
 
 class BillVendorTests(unittest.TestCase):
@@ -50,9 +53,36 @@ class BillVendorTests(unittest.TestCase):
                              {'Cellcom_today.pdf', 'Cellcom_undated.pdf'})
             self.assertNotIn('prior-year', [call.kwargs['q'].split("'")[1] for call in files.list.call_args_list])
             self.assertNotIn('tagged', [call.kwargs['fileId'] for call in files.get_media.call_args_list])
-            self.assertEqual(sync_drive(drive, 'root', store, all_years=True), (4, 2, 0))
+            files.list.reset_mock()
+            files.get_media.reset_mock()
+            self.assertEqual(sync_drive(drive, 'root', store, year=2025), (2, 0, 0))
+            self.assertEqual([call.kwargs['q'].split("'")[1] for call in files.list.call_args_list],
+                             ['root', 'prior-year'])
+            self.assertEqual({call.kwargs['fileId'] for call in files.get_media.call_args_list}, {'prior', 'legacy'})
+            self.assertEqual(sync_drive(drive, 'root', store, all_years=True), (2, 4, 0))
             self.assertEqual(sync_drive(drive, 'root', store), (0, 4, 0))
             self.assertEqual(len(store.report_rows()), 6)
+
+    def test_bill_report_accepts_one_year_and_rejects_conflicting_flags(self):
+        runner = CliRunner()
+        with (TemporaryDirectory() as directory,
+              patch('src.main.load_config') as load_config,
+              patch('src.main.VendorRegistry'),
+              patch('src.main.GmailClient'),
+              patch('src.bill_report.sync_drive', return_value=(0, 0, 0)) as sync):
+            options = ['bill-report', '--no-html', '--data-dir', directory, '--year', '2025']
+            result = runner.invoke(cli, options)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn('Drive files (2025)', result.output)
+            self.assertEqual(sync.call_args.kwargs['year'], 2025)
+            for flags, scope in (([], 'year to date'), (['--all-years'], 'all years')):
+                result = runner.invoke(cli, [*options[:-2], *flags])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn(f'Drive files ({scope})', result.output)
+            load_config.reset_mock()
+            for extra in ('--all-years', '--offline'):
+                self.assertEqual(runner.invoke(cli, [*options, extra]).exit_code, 2)
+            load_config.assert_not_called()
 
     def test_cellcom_service_uses_subscriber_details(self):
         self.assertEqual(cellcom_service('050-1234567 פירוט למנוי'), 'Mobile')
@@ -118,6 +148,9 @@ class BillVendorTests(unittest.TestCase):
         self.assertEqual(parsed.payment_date, date(2025, 11, 26))
         with TemporaryDirectory() as directory, closing(BillStore(Path(directory) / 'bills.sqlite3')) as store, \
                 patch('src.bill_store.parse_pdf', return_value=parsed):
+            self.assertFalse(store.import_file('file', 'January.pdf', 'url', '1', 'arnona-tel-aviv', b'portal',
+                                               date_range=(date(2026, 1, 1), date(2026, 12, 31)),
+                                               allow_period_carryover=False))
             self.assertTrue(store.import_file('file', 'January.pdf', 'url', '1', 'arnona-tel-aviv', b'portal',
                                               date_range=(date(2026, 1, 1), date(2026, 11, 28))))
             row, = store.report_rows()
