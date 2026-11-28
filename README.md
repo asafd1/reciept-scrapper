@@ -43,14 +43,27 @@ private bill amounts and Drive links, so store and share it accordingly.
 For scheduled imports and the live web service on Linux, see the
 [dashboard setup](docs/LINUX_DEPLOYMENT.md#recurring-bill-dashboard).
 
+The unattended run refreshes the dashboard database before sending its daily
+email. Mei Avivim and Tel Aviv Arnona warn when the latest dated bill is more
+than 75 days old, or when a current bill is missing its property number,
+reference, issue date, billing period, or amount. Adjust
+`errors.recurring_bill_days` to add another vendor ID or change its threshold.
+Outside the Linux dashboard service, set `BILL_DATA_DIR` to the dashboard data
+directory to enable the same checks during an unattended run.
+
 ## Linux command shortcuts
+
+Deploy files from Windows with `./scripts/Deploy-Linux.ps1`. Add `--setup`
+to install or update the services and timer immediately afterward. See the
+[Linux deployment guide](docs/LINUX_DEPLOYMENT.md#deployment-and-setup).
 
 | Command | Action |
 | --- | --- |
+| `receiptctl setup` | Install or update the services and daily timer. |
 | `receiptctl status` | Show scraper and dashboard status and the next scheduled run. |
 | `receiptctl logs` | Show recent scraper and dashboard logs. Add `-f` to follow live. |
-| `receiptctl run` | Run receipt collection followed by the dashboard import. |
-| `receiptctl import` | Import year-to-date bills from Drive. |
+| `receiptctl run` | Collect Gmail receipts, import Drive bills, and send the daily summary. |
+| `receiptctl import` | Import Drive bills from January 1 of this year through today. |
 | `receiptctl import --all-years` | Backfill or refresh older bills. |
 | `receiptctl restart-web` | Restart the dashboard web service. |
 

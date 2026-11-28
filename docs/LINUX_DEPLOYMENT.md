@@ -1,67 +1,68 @@
 # Linux unattended deployment
 
-The default target is the `scraper` alias in your local SSH configuration. SSH selects its hostname, user, and key automatically. The examples use `/opt/receipt-scraper` and a dedicated `receipt-scraper` account. System provisioning requires sudo. Do not enable the timer until the supervised checks below pass.
+The default target is the `scraper` alias in your local SSH configuration. SSH selects its hostname, user, and key automatically. The examples use `/opt/receipt-scraper` and a dedicated `receipt-scraper` account. On a new host, complete [provisioning](#provisioning) and check authentication before running setup.
+
+## Deployment and setup
+
+| Operation | Command | What it does |
+| --- | --- | --- |
+| Deploy from Windows | `./scripts/Deploy-Linux.ps1` | Copies application, configuration, and unit files and installs Python dependencies. |
+| Set up on Linux | `receiptctl setup` | Installs or updates the scraper and dashboard services and the daily timer. Restarts the dashboard and activates the timer. |
+| Deploy and set up from Windows | `./scripts/Deploy-Linux.ps1 --setup` | Deploys, then opens an SSH terminal to run setup with sudo. |
+| Import on Linux | `receiptctl import` | Imports Drive bills from January 1 of this year through today. Add `--all-years` to backfill. |
+| Run now on Linux | `receiptctl run` | Collects Gmail receipts, refreshes SQLite from Drive, and sends the daily summary. |
+
+For the first standalone setup, use the deployed script directly. Setup installs
+`receiptctl` at `/usr/local/bin/receiptctl`:
+
+```sh
+sudo bash /opt/receipt-scraper/scripts/Setup-Linux.sh
+```
+
+Setup also installs English OCR support if needed. On an existing installation
+it replaces the old generated scraper drop-in with the settings in the shipped
+unit. The persistent timer can catch up after downtime when it starts.
+
+On a new host, follow setup with `receiptctl run` to collect Gmail receipts and
+populate the dashboard immediately. Use `receiptctl import` instead to populate it
+from PDFs already in Drive. On an existing host, deploying with `--setup` and
+running `receiptctl import` picks up newly uploaded PDFs immediately.
 
 ## Recurring bill dashboard
 
-Deploy from Windows with `./scripts/Deploy-Linux.ps1`. On the Linux host, run:
-
-```sh
-sudo bash /opt/receipt-scraper/scripts/Setup-BillDashboard.sh
-```
-
-The script requires the existing scraper service and its Bitwarden runtime
-credential. It installs English OCR support if needed, runs the bill import from
-Drive, appends the bill import to the existing scraper service, and starts
-and checks the dashboard web service. The initial import does not run Gmail
-processing. The existing timer schedule stays in effect. If you previously added
-the bill-report command to the scraper service manually, remove that dashboard
-drop-in before running setup so the command only runs once.
-
-The default listener is private to the host. From another computer, run
+Setup reuses the address saved by previous dashboard setup runs. A fresh host
+defaults to `127.0.0.1`. From another computer, run
 `ssh -N -L 8088:127.0.0.1:8088 scraper` and open `http://127.0.0.1:8088/`.
 
-For direct browser access on a trusted LAN, run `ip -br -4 addr show scope global`
-on the server. Set `LAN_IP` to the address of its LAN interface, without the
-subnet suffix, then run:
-
-```sh
-sudo bash /opt/receipt-scraper/scripts/Setup-BillDashboard.sh --bind "$LAN_IP"
-```
-
+For direct browser access on a trusted LAN, find the server's interface address
+with `ip -br -4 addr show scope global`. Pass the address without its subnet
+suffix as `receiptctl setup --bind LAN_IP`, or use
+`./scripts/Deploy-Linux.ps1 --setup -BindAddress LAN_IP` from Windows.
 Open `http://<server-lan-ip>:8088/`. Anyone who can reach the direct HTTP listener
 can read the bills. For access outside a trusted network, keep the localhost bind
 and use the SSH tunnel or an authenticated HTTPS reverse proxy.
 
 The first run creates `/var/lib/receipt-scraper-bills/bills.sqlite3`. Reruns update
-it in place and skip unchanged files. Scheduled imports cover January 1 through
-today and leave existing history in place. A manual `bill-report --all-years`
+it in place and skip unchanged files. The daily scraper imports bills before
+sending its email. It covers the current year and looks back into the previous
+year when needed for cadence checks. A manual `bill-report --all-years`
 import can refresh older bills. The Flask web service queries SQLite
 read-only and renders each page on request. No generated report is needed.
-For an existing dashboard installation, redeploy and rerun the setup script
-with the same `--bind` option, if any, to update the scheduled command and
-restart the web service.
 
 Use `bill-report --offline --no-html --backup PATH` to make a database snapshot
 and store it off the host. Omit `--no-html` if you also want a standalone report.
 
 ## Linux command shortcuts
 
-After deploying, install the shortcut for your Linux login:
-
-```sh
-install -Dm755 /opt/receipt-scraper/scripts/receiptctl.sh ~/.local/bin/receiptctl
-```
-
-Sign in again if your shell adds `~/.local/bin` at login, or use
-`~/.local/bin/receiptctl` directly.
+Setup installs the command system-wide. If an older copy in `~/.local/bin`
+appears first in `command -v receiptctl`, use `/usr/local/bin/receiptctl`.
 
 | Command | Action |
 | --- | --- |
 | `receiptctl status` | Show the scraper, dashboard, and timer status. |
 | `receiptctl logs` | Show the last 60 journal entries. Add `-f` to follow live. |
-| `receiptctl run` | Start receipt collection and the scheduled bill import. |
-| `receiptctl import` | Import year-to-date bills from Drive. Add `--all-years` to backfill. |
+| `receiptctl run` | Collect Gmail receipts, import Drive bills, and send the summary. |
+| `receiptctl import` | Import Drive bills from January 1 of this year through today. Add `--all-years` to backfill. |
 | `receiptctl restart-web` | Restart the dashboard web service. |
 
 ## Provisioning
@@ -81,7 +82,7 @@ sudo -u receipt-scraper python3 -m venv /opt/receipt-scraper/.venv
 
 Reconnect over SSH after the group change so the new session receives membership in `receipt-scraper`. Run `id -nG` and confirm that `receipt-scraper` appears before deploying. If it does not, run `sudo usermod -aG receipt-scraper "$(id -un)"` and reconnect again. Without this membership, deployment fails when it changes the temporary directory's group. The service account owns the application; routine deployment performs writes as that account. The group also permits the SSH login user to write to the top-level application directory and makes the private transfer directory accessible to the service account.
 
-The deployment script copies the application, local `config/config.yaml`, `config/bws.json`, `config/bws-google-auth.json`, and vendor YAML to `/opt/receipt-scraper`. It overwrites those three server configuration files with the Windows copies; review them and the vendor YAML before deployment. The script expects the standard paths shown above, permission to run commands as `receipt-scraper`, and an installed service. It does not copy the BWS runtime token.
+The deployment script copies the application, local `config/config.yaml`, `config/bws.json`, `config/bws-google-auth.json`, and vendor YAML to `/opt/receipt-scraper`. It overwrites those three server configuration files with the Windows copies; review them and the vendor YAML before deployment. It expects the standard paths shown above and permission to run commands as `receipt-scraper`. Provision the BWS runtime token separately.
 
 To allow the current script to use `sudo -n`, connect as the SSH login user and create a sudoers file with the syntax-checked editor:
 
@@ -96,19 +97,6 @@ DEPLOY_USER ALL=(receipt-scraper) NOPASSWD: ALL
 ```
 
 Verify with `sudo -n -k -u receipt-scraper true && echo 'Service account access is available'`. This permits the SSH login user to run any command as `receipt-scraper`, but does not itself grant passwordless root access. It does allow the SSH login user to change the application and exercise the service account's access to its data and BWS-backed secrets. Verify root access separately with `sudo -n -k -u root true`; it should fail unless another rule grants passwordless root access. Remove the rule with `sudo rm /etc/sudoers.d/receipt-scraper-deploy` when it is no longer needed.
-
-Before the first deployment, copy the service and timer files from Windows to the host. From the repository root in PowerShell:
-
-```powershell
-scp deploy/systemd/receipt-scraper.service deploy/systemd/receipt-scraper.timer scraper:/tmp/
-```
-
-On the host, install the units and reload systemd. Do not enable the timer yet:
-
-```sh
-sudo install -m 0644 /tmp/receipt-scraper.service /tmp/receipt-scraper.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-```
 
 Before deploying, set `errors.send_notifications`, the recipient, and the verified Resend sender in the local configuration. Preserve the existing Google OAuth client, authorized-user JSON, and Resend API key in BWS. Runtime BWS access must be read-only for both projects. Google OAuth consent and BWS write operations remain explicit Windows provisioning steps; do not run them from the timer.
 
@@ -162,7 +150,7 @@ sudo -u receipt-scraper .venv/bin/python -m playwright --version
    ```
 
    The output should show `root root 600` and the path. The parent directory was created with mode 0700 in the provisioning steps above.
-4. After deployment and before enabling the timer, check authentication in a temporary systemd service with the same account and credential mechanism. This checks Gmail and Drive access without processing messages:
+4. After deployment and before setup, check authentication in a temporary systemd service with the same account and credential mechanism. This checks Gmail and Drive access without processing messages:
 
    ```sh
    sudo systemd-run --wait --pipe --collect \
@@ -172,7 +160,7 @@ sudo -u receipt-scraper .venv/bin/python -m playwright --version
      /opt/receipt-scraper/.venv/bin/python -m src.main test-gmail
    ```
 
-   Confirm both Gmail and Drive report success. The normal service uses the same `LoadCredential` mechanism: systemd supplies a private credential file and its `CREDENTIALS_DIRECTORY` environment variable is inherited by the BWS worker. Follow the dry-run and supervised live-run checks below to verify Resend and processing separately.
+   Confirm both Gmail and Drive report success, then run setup. The normal service uses the same `LoadCredential` mechanism. Systemd supplies a private credential file and the BWS worker inherits its `CREDENTIALS_DIRECTORY` environment variable.
 
 For rotation, create a new read-only Linux token with a future expiry and keep the old token active. Run:
 
@@ -183,11 +171,11 @@ cd /opt/receipt-scraper && sudo .venv/bin/python -m src.secrets rotate-token
 Enter the token at the hidden prompt and the expiry selected in Bitwarden. The prompt defaults to 60 days from today; accept it only if it matches the token's actual expiry. The command stages the credential in a root-only file, checks it using a fresh systemd invocation, atomically installs it, and checks the installed credential in another fresh invocation without processing receipts or sending email. It restores the previous credential on failure. After success, revoke only the old Linux token; do not revoke one still used by Windows. Running services retain their existing credential snapshot until restarted. The root-owned credential source is `/etc/receipt-scraper/bws-token`; the non-secret recorded dates are in `/var/lib/receipt-scraper/bws-token-status.json` and must be readable by the service. A manually entered date is not verified by authentication. Startup warnings occur within 14 days or when metadata is missing; no reminders are sent while the app is stopped, and email cannot be guaranteed if BWS access fails.
 
 
-The service is a oneshot; systemd does not start another instance of the same unit while it is active. The persistent daily timer catches up after downtime. Monitor failed service exits with the host's independent monitoring. If the unit files change later, install the updated files in `/etc/systemd/system/` and run `sudo systemctl daemon-reload`.
+The daily service is a oneshot. Systemd runs at most one instance of it at a time. Use `deploy --setup` to apply unit-file changes.
 
 ## Validation and rollout
 
-Keep the timer disabled throughout testing. These steps use a temporary runtime drop-in so the actual service's account, credential, working directory, and sandbox settings are tested. The runtime drop-in disappears at reboot, but remove it explicitly before enabling the timer.
+After setup, use `receiptctl run` for a normal live run. For a supervised dry run or a one-message test, stop the timer first with `sudo systemctl stop receipt-scraper.timer`. The steps below use a temporary override to test the installed service's account, credential, working directory, and sandbox settings.
 
 1. Validate the deployed configuration and check that the temporary override file does not already exist:
 
@@ -257,12 +245,12 @@ Keep the timer disabled throughout testing. These steps use a temporary runtime 
    systemctl cat receipt-scraper.service
    ```
 
-   Confirm the effective configuration no longer has the temporary `--dry-run` or `--limit 1` override. If a test failed, leave the timer disabled and diagnose it before continuing.
+   Confirm the effective configuration has the normal `process --unattended` command. If a test failed, diagnose it before starting the timer again.
 
-5. After all checks pass, enable the daily timer and verify its next run:
+5. After all checks pass, start the daily timer and verify its next run:
 
 ```sh
-sudo systemctl enable --now receipt-scraper.timer
+sudo systemctl start receipt-scraper.timer
 systemctl list-timers receipt-scraper.timer
 ```
 

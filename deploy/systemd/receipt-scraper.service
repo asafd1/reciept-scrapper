@@ -13,4 +13,6 @@ ExecStart=/opt/receipt-scraper/.venv/bin/python -m src.main process --unattended
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+StateDirectory=receipt-scraper-bills
+StateDirectoryMode=0700
 ReadWritePaths=/opt/receipt-scraper/logs

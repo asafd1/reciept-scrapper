@@ -5,10 +5,11 @@ usage() {
     cat <<'EOF'
 Usage: receiptctl COMMAND
 
+  setup [--bind IPv4]  Install or update the services and daily timer
   status               Show the scraper, dashboard, and next scheduled run
   logs [-f]            Show recent scraper and dashboard logs, or follow live
-  run                  Run receipt collection and the scheduled bill import now
-  import [--all-years]  Refresh the bill database from Drive
+  run                  Collect Gmail receipts, import Drive bills, and send the summary
+  import [--all-years]  Import Drive bills from January 1 of this year through today by default
   restart-web          Restart the dashboard web service
 EOF
 }
@@ -33,6 +34,9 @@ case "$command" in
     help|-h|--help)
         [ "$#" -eq 0 ] || invalid_usage
         usage
+        ;;
+    setup)
+        exec sudo bash "$app/scripts/Setup-Linux.sh" "$@"
         ;;
     status)
         [ "$#" -eq 0 ] || invalid_usage
