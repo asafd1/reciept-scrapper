@@ -14,10 +14,13 @@ email:
   labels: []
 
   # Also include messages with these labels, regardless of subject filters.
-  include_labels: []
+  include_labels:
+    - "חשבוניות"
 
   # Exact email addresses or domains approved for processing (including subdomains).
-  include_senders: []
+  include_senders:
+    - 'iec.co.il'
+    - 'bezeq.co.il'
 
   # Senders omitted from manual review; explicit inclusions take precedence.
   exclude_senders:
