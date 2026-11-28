@@ -98,7 +98,7 @@ class ErrorHandler:
     # ------------------------------------------------------------------
 
     def should_stop(self) -> bool:
-        max_err = self.cfg.errors.max_consecutive_errors
+        max_err = self.cfg.error_handling.max_consecutive_errors
         if self.consecutive_errors >= max_err:
             logger.critical(
                 "[ErrorHandler] Circuit breaker triggered after %d consecutive errors",
@@ -123,10 +123,10 @@ class ErrorHandler:
     # ------------------------------------------------------------------
 
     def send_notification(self, critical_error: Optional[Exception] = None, unattended: bool = False) -> bool:
-        if not self.cfg.errors.send_notifications:
+        if not self.cfg.notifications.send_notifications:
             return False
 
-        recipient = self.cfg.errors.notification_email
+        recipient = self.cfg.notifications.email.to_email
         if not recipient:
             logger.warning("[ErrorHandler] Notification email not configured")
             return False
@@ -281,10 +281,10 @@ class ErrorHandler:
         return "".join(result)
 
     def _send_email(self, recipient: str, subject: str, body: str, html_body: str) -> None:
-        settings = self.cfg.errors.resend
+        settings = self.cfg.notifications.email
         sender = settings.from_email.strip()
         if not sender:
-            raise NotificationError("Set errors.resend.from_email to a Resend-verified sender")
+            raise NotificationError("Set notifications.email.from_email to a Resend-verified sender")
         for address in (sender, recipient):
             parsed = parseaddr(address)[1]
             if "@" not in parsed or any(c in address for c in "\r\n"):
@@ -292,7 +292,7 @@ class ErrorHandler:
         try:
             api_key = get_secret(settings.api_key_secret, Path(settings.bws_config_file)).strip()
         except ConnectionCheckError:
-            raise NotificationError("Could not load the Resend API key from BWS; check errors.resend.api_key_secret and BWS access") from None
+            raise NotificationError("Could not load the Resend API key from BWS; check notifications.email.api_key_secret and BWS access") from None
         if not api_key or any(c.isspace() for c in api_key):
             raise NotificationError("The BWS Resend API key must be a nonempty plain API key")
         try:

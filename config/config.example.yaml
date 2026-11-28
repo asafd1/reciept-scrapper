@@ -76,21 +76,24 @@ naming:
   sender_domain: true
   sanitize_pattern: '[^\w\-_. ]'
 
-# Error handling
-errors:
+# Notifications
+notifications:
   send_notifications: false
-  notification_email: ""  # Set your recipient before enabling notifications.
-  resend:
+  email:
+    to_email: ""  # Set a recipient to enable Resend email.
     from_email: ""  # Set a sender on your Resend-verified domain.
     api_key_secret: RESEND_API_KEY  # Plain API key stored in BWS, never in YAML.
     bws_config_file: bws.json
     timeout: 30
-  skip_failed_emails: true
-  max_consecutive_errors: 10
   # Maximum days between bills by vendor ID. Use {} to disable recurring bill warnings.
   recurring_bill_days:
     mei-avivim: 75
     arnona-tel-aviv: 75
+
+# Error handling
+error_handling:
+  skip_failed_emails: true
+  max_consecutive_errors: 10
 
 # Processing behaviour
 processing:

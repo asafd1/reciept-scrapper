@@ -14,9 +14,12 @@ from src.secrets.connection import ConnectionCheckError
 
 class NotificationTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = AppConfig.model_validate({"drive": {"base_folder_id": "test"}, "errors": {
-            "notification_email": "recipient@example.com",
-            "resend": {"from_email": "Receipts <alerts@example.com>", "timeout": 10},
+        self.cfg = AppConfig.model_validate({"drive": {"base_folder_id": "test"}, "notifications": {
+            "email": {
+                "to_email": "recipient@example.com",
+                "from_email": "Receipts <alerts@example.com>",
+                "timeout": 10,
+            },
         }})
         self.handler = ErrorHandler(self.cfg)
         self.handler.failed = 2
@@ -106,17 +109,17 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("Drive unavailable", payload["text"])
 
     def test_disabled_or_missing_recipient_does_not_read_key_or_send(self):
-        self.cfg.errors.send_notifications = False
+        self.cfg.notifications.send_notifications = False
         self.handler.send_notification()
-        self.cfg.errors.send_notifications = True
-        self.cfg.errors.notification_email = ""
+        self.cfg.notifications.send_notifications = True
+        self.cfg.notifications.email.to_email = ""
         self.handler.send_notification()
         self.key.assert_not_called()
         self.http.assert_not_called()
 
     def test_missing_or_invalid_sender_does_not_read_key_or_report_success(self):
         for sender in ("", "bad-address", "alerts@example.com\r\nBcc:other@example.com"):
-            self.cfg.errors.resend.from_email = sender
+            self.cfg.notifications.email.from_email = sender
             with self.subTest(sender=sender), self.assertLogs("src.errors.handler", level="WARNING") as logs:
                 self.handler.send_notification()
             self.assertNotIn("accepted", " ".join(logs.output))
@@ -175,9 +178,25 @@ class NotificationTests(unittest.TestCase):
     def test_notification_bws_config_is_relative_to_application_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "app.yaml"
-            path.write_text("drive:\n  base_folder_id: test\nerrors:\n  resend:\n    bws_config_file: secrets/bws.json\n", encoding="utf-8")
+            path.write_text(
+                "drive:\n  base_folder_id: test\nnotifications:\n"
+                "  email:\n    bws_config_file: secrets/bws.json\n",
+                encoding="utf-8",
+            )
             cfg = load_config(str(path))
-            self.assertEqual(cfg.errors.resend.bws_config_file, str(Path(directory) / "secrets" / "bws.json"))
+            self.assertEqual(cfg.notifications.email.bws_config_file, str(Path(directory) / "secrets" / "bws.json"))
+
+    def test_circuit_breaker_uses_error_handling_threshold(self):
+        cfg = AppConfig.model_validate({
+            "drive": {"base_folder_id": "test"},
+            "error_handling": {"max_consecutive_errors": 5},
+        })
+        handler = ErrorHandler(cfg)
+        handler.consecutive_errors = 4
+        self.assertFalse(handler.should_stop())
+        handler.consecutive_errors = 5
+        with self.assertLogs("src.errors.handler", level="CRITICAL"):
+            self.assertTrue(handler.should_stop())
 
 
 if __name__ == "__main__":

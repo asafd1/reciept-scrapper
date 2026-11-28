@@ -193,7 +193,7 @@ def _check_recurring_bills(drive, cfg, registry, data_dir, handler) -> bool:
     from src.bill_report import recurring_bill_warnings, sync_drive
     from src.bill_store import BillStore
 
-    limits = cfg.errors.recurring_bill_days
+    limits = cfg.notifications.recurring_bill_days
     with closing(BillStore(data_dir / 'bills.sqlite3')) as store:
         if registry:
             store.update_vendor_names({slug: vendor.display_name or vendor.name
@@ -594,7 +594,7 @@ def _run(
                     message_complete = False
                     result = f"Failed: {str(exc)[:120] or type(exc).__name__}"
                     error_handler.record_failure(f'Message "{subject}"', exc)
-                    if not cfg.errors.skip_failed_emails:
+                    if not cfg.error_handling.skip_failed_emails:
                         raise
                     if error_handler.should_stop():
                         raise RuntimeError("Circuit breaker: too many consecutive errors")
@@ -611,7 +611,7 @@ def _run(
             raise  # re-raise circuit breaker
         except Exception as exc:
             error_handler.record_failure(f"Thread {thread_id}", exc)
-            if not cfg.errors.skip_failed_emails:
+            if not cfg.error_handling.skip_failed_emails:
                 raise
             if error_handler.should_stop():
                 raise RuntimeError("Circuit breaker: too many consecutive errors")

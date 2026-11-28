@@ -52,7 +52,7 @@ class VendorTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.cfg = AppConfig.model_validate({"drive": {"base_folder_id": "test"},
             "vendors": {"directory": self.temp.name}, "auto_detection": {"enabled": False},
-            "errors": {"send_notifications": False}})
+            "notifications": {"send_notifications": False}})
         self.registry = VendorRegistry(self.temp.name)
 
     def planner(self, vendor=None):

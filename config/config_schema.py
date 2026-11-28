@@ -47,22 +47,25 @@ class NamingConfig(BaseModel):
     sanitize_pattern: str = r'[^\w\-_. ]'
 
 
-class ResendConfig(BaseModel):
+class EmailNotificationConfig(BaseModel):
+    to_email: str = ""
     from_email: str = ""  # A sender on a Resend-verified domain.
     api_key_secret: str = Field(default="RESEND_API_KEY", min_length=1)
     bws_config_file: str = "bws.json"  # Relative to the application config file.
     timeout: int = Field(default=30, ge=1, le=120)
 
 
-class ErrorsConfig(BaseModel):
+class NotificationsConfig(BaseModel):
     send_notifications: bool = True
-    notification_email: str = ""
-    resend: ResendConfig = Field(default_factory=ResendConfig)
-    skip_failed_emails: bool = True
-    max_consecutive_errors: int = 10
+    email: EmailNotificationConfig = Field(default_factory=EmailNotificationConfig)
     recurring_bill_days: dict[str, Annotated[int, Field(ge=1, le=366)]] = Field(
         default_factory=lambda: {"mei-avivim": 75, "arnona-tel-aviv": 75}
     )
+
+
+class ErrorHandlingConfig(BaseModel):
+    skip_failed_emails: bool = True
+    max_consecutive_errors: int = 10
 
 
 class ProcessingConfig(BaseModel):
@@ -129,7 +132,8 @@ class AppConfig(BaseModel):
     email: EmailConfig = Field(default_factory=EmailConfig)
     drive: DriveConfig
     naming: NamingConfig = Field(default_factory=NamingConfig)
-    errors: ErrorsConfig = Field(default_factory=ErrorsConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+    error_handling: ErrorHandlingConfig = Field(default_factory=ErrorHandlingConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
     auto_detection: AutoDetectionConfig = Field(default_factory=AutoDetectionConfig)
     vendors: VendorsConfig = Field(default_factory=VendorsConfig)

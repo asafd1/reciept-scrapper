@@ -47,7 +47,7 @@ The unattended run refreshes the dashboard database before sending its daily
 email. Mei Avivim and Tel Aviv Arnona warn when the latest dated bill is more
 than 75 days old, or when a current bill is missing its property number,
 reference, issue date, billing period, or amount. Adjust
-`errors.recurring_bill_days` to add another vendor ID or change its threshold.
+`notifications.recurring_bill_days` to add another vendor ID or change its threshold.
 Outside the Linux dashboard service, set `BILL_DATA_DIR` to the dashboard data
 directory to enable the same checks during an unattended run.
 
@@ -278,7 +278,7 @@ Google refresh. The user confirmed `config/token_.json` was an obsolete backup
 and removed it. No Google credential or token JSON files remain in `config/`.
 See [the migration plan](docs/BWS_MIGRATION_PLAN.md) for the remaining work.
 
-### Error notifications through Resend
+### Run notifications
 
 Error notifications use the [Resend email API](https://resend.com/docs/api-reference/emails/send-email).
 Store the plain API key as a BWS secret named `RESEND_API_KEY` in the configured
@@ -289,10 +289,10 @@ fallback is used. SMTP credentials are no longer consumed.
 Set these non-secret values in `config/config.yaml`:
 
 ```yaml
-errors:
+notifications:
   send_notifications: true
-  notification_email: 'you@example.com'
-  resend:
+  email:
+    to_email: 'you@example.com'
     from_email: 'Receipts <alerts@your-verified-domain.com>'
     api_key_secret: RESEND_API_KEY
     bws_config_file: bws.json
@@ -306,6 +306,9 @@ without replacing the original processing failure. Success means Resend accepted
 the email, not confirmed delivery. Sending is not automatically retried after an
 uncertain response. Dry runs do not send notifications. Configuration validation
 and automated notification tests do not contact Resend or read live API keys.
+
+Set `skip_failed_emails` and `max_consecutive_errors` in the top-level
+`error_handling` section.
 
 Summaries include Gmail date filters, scanned messages, saved files, duplicates,
 and failures. When applicable, tables list saved files with Drive links and messages

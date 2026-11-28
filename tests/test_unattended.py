@@ -50,8 +50,8 @@ class UnattendedTests(unittest.TestCase):
         self.assertNotIn('sensitive', result.output)
 
     def test_refresh_diagnostic_reaches_logs_and_both_email_formats(self):
-        self.cfg.errors.send_notifications = True
-        self.cfg.errors.notification_email = 'recipient@example.com'
+        self.cfg.notifications.send_notifications = True
+        self.cfg.notifications.email.to_email = 'recipient@example.com'
         failure = RefreshError('Bearer secret-token', {
             'error': 'invalid_grant',
             'error_description': 'Token has been expired or revoked.',
@@ -89,8 +89,8 @@ class UnattendedTests(unittest.TestCase):
         self.assertIn('expiry warning', notify.call_args.args[0]._unattended_body(None))
 
     def test_recurring_bill_import_runs_before_unattended_notification(self):
-        self.cfg.errors.send_notifications = True
-        self.cfg.errors.notification_email = 'recipient@example.com'
+        self.cfg.notifications.send_notifications = True
+        self.cfg.notifications.email.to_email = 'recipient@example.com'
         with (
             patch.dict(os.environ, {'STATE_DIRECTORY': self.tmp.name, 'BILL_DATA_DIR': ''}),
             patch('src.main.load_config', return_value=self.cfg),

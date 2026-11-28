@@ -63,8 +63,10 @@ def verify_runtime_access(app_config):
     config = get_google_client_config(cfg.gmail.credentials_secret, Path(cfg.gmail.bws_config_file))
     info = config.get("installed", config.get("web"))
     get_google_authorization(info, cfg.gmail.token_secret, Path(cfg.gmail.token_bws_config_file))
-    if cfg.errors.send_notifications:
-        get_secret(cfg.errors.resend.api_key_secret, Path(cfg.errors.resend.bws_config_file))
+    notifications = cfg.notifications
+    if notifications.send_notifications:
+        if notifications.email.to_email:
+            get_secret(notifications.email.api_key_secret, Path(notifications.email.bws_config_file))
     return {"runtime_access_valid": True}
 
 

@@ -21,9 +21,9 @@ def load_config(path: str = "config/config.yaml") -> AppConfig:
     token_bws_config = Path(cfg.gmail.token_bws_config_file)
     if not token_bws_config.is_absolute():
         cfg.gmail.token_bws_config_file = str((Path(path).resolve().parent / token_bws_config).resolve())
-    resend_bws_config = Path(cfg.errors.resend.bws_config_file)
-    if not resend_bws_config.is_absolute():
-        cfg.errors.resend.bws_config_file = str((Path(path).resolve().parent / resend_bws_config).resolve())
+    email_bws_config = Path(cfg.notifications.email.bws_config_file)
+    if not email_bws_config.is_absolute():
+        cfg.notifications.email.bws_config_file = str((Path(path).resolve().parent / email_bws_config).resolve())
     vendor_dir = Path(cfg.vendors.directory)
     if not vendor_dir.is_absolute():
         cfg.vendors.directory = str((Path(path).resolve().parent / vendor_dir).resolve())
