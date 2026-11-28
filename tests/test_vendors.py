@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,8 +101,7 @@ class VendorTests(unittest.TestCase):
         self.assertNotIn("first", first[0]["name"])
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
-    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
-    def test_vendor_request_enforces_streaming_limit(self, dns, send):
+    def test_vendor_request_enforces_streaming_limit(self, send):
         self.registry.save(recipe())
         resolver = ReceiptResolver(self.cfg, Mock())
         read_past_limit = Mock()
@@ -465,23 +465,15 @@ class VendorTests(unittest.TestCase):
 
 class NetworkTests(unittest.TestCase):
     def test_script_size_and_redirect_scope_are_bounded(self):
-        response = Mock(is_redirect=False)
-        response.iter_content.return_value = [b"abcd", b"efgh"]
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        with patch("src.vendors.network.requests.Session") as session, patch("src.vendors.network.check_url"):
-            session.return_value.__enter__.return_value.get.return_value = response
+        response = http_response(chunks=[b"abcd", b"efgh"])
+        with patch("src.vendors.network.requests.adapters.HTTPAdapter.send", return_value=response):
             with self.assertRaisesRegex(ValueError, "size limit"):
                 download_script("https://example.com/app.js", ["example.com"], 1, max_bytes=5)
-        response = Mock(is_redirect=True, headers={"Location": "https://private.example/app.js"})
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        with patch("src.vendors.network.requests.Session") as session, patch(
-            "src.vendors.network.check_url", side_effect=[None, ValueError("blocked redirect")]):
-            session.return_value.__enter__.return_value.get.return_value = response
-            with self.assertRaisesRegex(ValueError, "blocked redirect"):
+        response = http_response(302, {"Location": "https://private.example/app.js"})
+        with patch("src.vendors.network.requests.adapters.HTTPAdapter.send", return_value=response) as send:
+            with self.assertRaisesRegex(ValueError, "outside approved"):
                 download_script("https://example.com/app.js", ["example.com"], 1)
-            self.assertEqual(session.return_value.__enter__.return_value.get.call_count, 1)
+            send.assert_called_once()
 
     @patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))])
     def test_host_scope_schemes_credentials_and_ports(self, dns):
@@ -502,26 +494,41 @@ class NetworkTests(unittest.TestCase):
                 validate_pdf(data, len(PDF) + 1)
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
-    @patch("src.vendors.network.socket.getaddrinfo", side_effect=[PUBLIC_DNS, [(2, 1, 6, "", ("127.0.0.1", 443))]])
-    def test_redirect_is_checked_before_second_request(self, dns, send):
+    def test_redirect_is_checked_before_second_request(self, send):
         response = http_response(302, {"Location": "https://pdf.example.com/result"})
         send.return_value = response
-        with self.assertRaisesRegex(ValueError, "Non-public"):
-            download_pdf("https://example.com/a", {}, ["example.com", "pdf.example.com"], 1, 1000)
+        with self.assertRaisesRegex(ValueError, "outside approved"):
+            download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000)
         send.assert_called_once()
         response.raw.stream.assert_not_called()
         response.raw.close.assert_called_once()
 
+    @patch("src.vendors.network.socket.socket")
+    @patch("src.vendors.network.socket.getaddrinfo", side_effect=[PUBLIC_DNS, AssertionError("Unexpected second lookup")])
+    def test_requests_dials_the_validated_address(self, dns, socket_factory):
+        sock = socket_factory.return_value
+        sock.connect.side_effect = OSError("End test at the TCP dial")
+        with self.assertRaisesRegex(OSError, "End test at the TCP dial"):
+            download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000)
+        dns.assert_called_once_with("example.com", 443, type=socket.SOCK_STREAM)
+        sock.connect.assert_called_once_with(("93.184.216.34", 443))
+
+    @patch("src.vendors.network.socket.socket")
+    @patch("src.vendors.network.socket.getaddrinfo",
+           return_value=PUBLIC_DNS + [(2, 1, 6, "", ("127.0.0.1", 443))])
+    def test_requests_rejects_mixed_dns_answers_before_dialing(self, dns, socket_factory):
+        with self.assertRaisesRegex(ValueError, "Non-public"):
+            download_script("https://example.com/app.js", ["example.com"], 1)
+        socket_factory.assert_not_called()
+
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
-    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
-    def test_json_pdf_wrapper_supported(self, dns, send):
+    def test_json_pdf_wrapper_supported(self, send):
         wrapped = json.dumps({"pdf": "data:application/pdf;base64," + base64.b64encode(PDF).decode()}).encode()
         send.return_value = http_response(headers={"Content-Type": "application/json"}, chunks=[wrapped])
         self.assertEqual(download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000), PDF)
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
-    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
-    def test_compressed_receipt_is_rejected_without_reading_body(self, dns, send):
+    def test_compressed_receipt_is_rejected_without_reading_body(self, send):
         send.return_value = http_response(headers={"Content-Encoding": "gzip"})
         with self.assertRaisesRegex(ValueError, "compressed"):
             download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000)
@@ -547,9 +554,8 @@ class BrowserTests(unittest.TestCase):
             else:
                 route.fulfill(status=200, content_type="text/html", body='<a id="receipt" href="/receipt.pdf">Download receipt</a>')
         session.page.route("**/*", fixture)
-        with patch("src.vendors.engine.check_url", side_effect=lambda url, hosts: url):
-            session.execute(Step(action="extract", pattern=r'(https://[^"\s]+)'))
-            session.execute(Step(action="navigate", value="{url}"))
+        session.execute(Step(action="extract", pattern=r'(https://[^"\s]+)'))
+        session.execute(Step(action="navigate", value="{url}"))
         self.assertIn("Download receipt", session.observe()["accessibility"])
         session.execute(Step(action="extract", source="page_html", pattern=r'href="([^"]+)"', target="pdf_path"))
         self.assertEqual(session.values["pdf_path"], "/receipt.pdf")
@@ -583,8 +589,13 @@ class BrowserTests(unittest.TestCase):
             try:
                 session = self.session()
                 session.max_bytes = 64 * 1024
-                session.page.set_content(f'<a id="receipt" href="http://127.0.0.1:{server.server_port}/">PDF</a>')
-                with patch("src.vendors.engine.check_url", side_effect=lambda url, hosts: url):
+                session.page.set_content('<a id="receipt" href="http://receipts.example.com/">PDF</a>')
+
+                def connect_fixture(host, port, timeout):
+                    self.assertEqual((host, port), ("receipts.example.com", 80))
+                    return socket.create_connection(server.server_address, timeout)
+
+                with patch("src.vendors.browser_proxy.connect_public", side_effect=connect_fixture):
                     with self.assertRaisesRegex(ValueError, "exceeds configured size limit"):
                         session.execute(Step(action="download", selector="#receipt"))
                 self.assertFalse(response_finished.is_set())
@@ -600,6 +611,66 @@ class BrowserTests(unittest.TestCase):
         session._route(route)
         route.abort.assert_called_once()
         route.continue_.assert_not_called()
+
+    def test_browser_and_cookie_aware_request_validate_redirect_connections(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        from playwright.sync_api import Error as PlaywrightError
+
+        requests_seen = []
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests_seen.append((self.headers["Host"], self.headers.get("Cookie")))
+                self.send_response(302)
+                target = "http://private.example.com/receipt.pdf"
+                if self.path == "/loopback":
+                    target = f"http://127.0.0.1:{self.server.server_port}/receipt.pdf"
+                self.send_header("Location", target)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        original_connect = socket.socket.connect
+
+        def resolve(host, port, *, type):
+            address = {"receipts.example.com": "93.184.216.34", "private.example.com": "127.0.0.1"}[host]
+            return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (address, port))]
+
+        def connect(sock, address):
+            self.assertEqual(address, ("93.184.216.34", 80))
+            return original_connect(sock, server.server_address)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = "http://receipts.example.com/"
+                session = self.session()
+                session.allowed_hosts.append("private.example.com")
+                with patch("src.vendors.network.socket.getaddrinfo", side_effect=resolve) as dns, \
+                     patch.object(socket.socket, "connect", connect):
+                    with self.assertRaisesRegex(PlaywrightError, "SOCKS_CONNECTION_FAILED"):
+                        session.execute(Step(action="navigate", value=url))
+                    with self.assertRaisesRegex(PlaywrightError, "SOCKS_CONNECTION_FAILED"):
+                        session.execute(Step(action="navigate", value=url + "loopback"))
+                    session.context.add_cookies([{"name": "receipt", "value": "session", "url": url}])
+                    with self.assertRaises(PlaywrightError):
+                        session.execute(Step(action="request", value=url))
+                    looked_up = [call.args[0] for call in dns.call_args_list]
+                    self.assertGreaterEqual(looked_up.count("receipts.example.com"), 2)
+                    self.assertGreaterEqual(looked_up.count("private.example.com"), 2)
+                self.assertEqual(requests_seen, [
+                    ("receipts.example.com", None),
+                    ("receipts.example.com", None),
+                    ("receipts.example.com", "receipt=session"),
+                ])
+                self.assertEqual(session.observe()["blocked_hosts"], ["127.0.0.1", "private.example.com"])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_inspection_requires_observed_script_and_reuses_bounded_cache(self):
         session = self.session()
@@ -648,7 +719,6 @@ class BrowserTests(unittest.TestCase):
             ]
             approve = Mock(return_value=True)
             with patch.object(FlowSession, "_open_browser", open_fixture), \
-                 patch("src.vendors.engine.check_url", side_effect=lambda url, hosts: url), \
                  patch("src.vendors.discovery.check_url"), \
                  patch("src.vendors.engine.download_script", return_value='const fallback="https://fallback.example.net/invoice/";'):
                 vendor, files, path = VendorLearner(cfg, registry, planner).learn(message(),
@@ -689,9 +759,7 @@ class BrowserTests(unittest.TestCase):
                 {"step": {"action": "navigate", "value": "{url}"}},
                 {"step": {"action": "download", "selector": "#pdf"}},
             ]
-            with patch.object(FlowSession, "_open_browser", open_fixture), patch(
-                "src.vendors.engine.check_url", side_effect=lambda url, hosts: url
-            ):
+            with patch.object(FlowSession, "_open_browser", open_fixture):
                 vendor, files, path = VendorLearner(cfg, registry, planner).learn(message(), vendor_id="example", vendor_name="Example")
             self.assertEqual(len(opened), 2, "Learning and replay must use distinct browser contexts")
             self.assertEqual(files[0]["data"], PDF)

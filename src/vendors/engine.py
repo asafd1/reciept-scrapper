@@ -10,9 +10,11 @@ from collections import deque
 from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from urllib.parse import urlsplit, urljoin
 
-from .network import check_url, decode_pdf, download_pdf, download_script, validate_pdf
+from .browser_proxy import browser_proxy
+from .network import decode_pdf, download_pdf, download_script, validate_pdf, validate_url
 from .schema import Step, Vendor
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ class FlowSession(AbstractContextManager):
         self._browser_cleanup = ExitStack()
         self._oversized_downloads = set()
         self._blocked_hosts = set()
+        self._blocked_hosts_lock = Lock()
         self._console_errors = deque(maxlen=20)
         self._network = deque(maxlen=40)
         self._script_urls = set()
@@ -57,7 +60,14 @@ class FlowSession(AbstractContextManager):
                 os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
         self._browser_cleanup.callback(self.playwright.stop)
         downloads_path = self._browser_cleanup.enter_context(TemporaryDirectory())
-        self.browser = self.playwright.chromium.launch(headless=self.headless, downloads_path=downloads_path)
+        proxy = self._browser_cleanup.enter_context(
+            browser_proxy(self.allowed_hosts, self.timeout, self._report_blocked_host)
+        )
+        self.browser = self.playwright.chromium.launch(
+            headless=self.headless, downloads_path=downloads_path,
+            proxy={"server": proxy, "bypass": "<-loopback>"},
+            args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        )
         self._browser_cleanup.callback(self.browser.close)
         self.context = self.browser.new_context(accept_downloads=True, service_workers="block")
         self._watch_download_sizes(downloads_path)
@@ -160,15 +170,19 @@ class FlowSession(AbstractContextManager):
 
     def _route(self, route):
         try:
-            check_url(route.request.url, self.allowed_hosts)
-        except (ValueError, OSError):
-            host = urlsplit(route.request.url).hostname or "unknown"
-            if host not in self._blocked_hosts:
-                self._blocked_hosts.add(host)
-                logger.warning("Browser request blocked: host=%s (outside allowed scope or not publicly reachable)", host)
+            validate_url(route.request.url, self.allowed_hosts)
+        except ValueError:
+            self._report_blocked_host(urlsplit(route.request.url).hostname or "unknown")
             route.abort()
         else:
             route.continue_()
+
+    def _report_blocked_host(self, host):
+        with self._blocked_hosts_lock:
+            if host in self._blocked_hosts:
+                return
+            self._blocked_hosts.add(host)
+        logger.warning("Browser request blocked: host=%r (outside allowed scope or unavailable)", host)
 
     def _render(self, value: str) -> str:
         # Replace only named placeholders; CSS and regex braces remain literal.
@@ -208,7 +222,7 @@ class FlowSession(AbstractContextManager):
         else:
             self._open_browser()
             if step.action == "navigate":
-                url = check_url(self._render(step.value), self.allowed_hosts)
+                url = validate_url(self._render(step.value), self.allowed_hosts)
                 self.page.goto(url, wait_until="domcontentloaded")
             elif step.action == "click":
                 self.page.locator(step.selector).click()
@@ -232,9 +246,8 @@ class FlowSession(AbstractContextManager):
         return None
 
     def _browser_request(self, url: str, headers: dict) -> bytes:
-        from urllib.parse import urljoin
         for _ in range(6):
-            check_url(url, self.allowed_hosts)
+            validate_url(url, self.allowed_hosts)
             response = self.context.request.get(url, headers=headers, timeout=self.timeout * 1000, max_redirects=0)
             try:
                 if 300 <= response.status < 400:
@@ -249,7 +262,8 @@ class FlowSession(AbstractContextManager):
 
     def observe(self) -> dict:
         observation = {"variables": {k: v[:10000] for k, v in self.values.items() if k != "body"}}
-        observation["blocked_hosts"] = sorted(self._blocked_hosts)
+        with self._blocked_hosts_lock:
+            observation["blocked_hosts"] = sorted(self._blocked_hosts)
         if self.page and not self.page.is_closed():
             observation["page_url"] = self.page.url
             observation["accessibility"] = self.page.locator("body").aria_snapshot()[:14000]
