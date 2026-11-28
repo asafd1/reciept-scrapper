@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,6 +19,21 @@ from config.config_schema import AppConfig
 from src.secrets.connection import ConnectionCheckError, get_secret
 
 logger = logging.getLogger(__name__)
+_TELEGRAM_TOKEN_PATTERN = r"[0-9]+:[A-Za-z0-9_-]+"
+_TELEGRAM_MESSAGE_LIMIT = 4096
+
+
+def _redact_telegram_token(record: logging.LogRecord) -> bool:
+    message = record.getMessage()
+    redacted = re.sub(rf"/bot{_TELEGRAM_TOKEN_PATTERN}/sendMessage", "/bot[REDACTED]/sendMessage", message)
+    if redacted != message:
+        record.msg = redacted
+        record.args = ()
+    return True
+
+
+# urllib3 includes the request path in DEBUG logs, and Telegram puts its token there.
+logging.getLogger("urllib3.connectionpool").addFilter(_redact_telegram_token)
 
 
 class NotificationError(Exception):
@@ -35,7 +51,7 @@ class ErrorRecord:
 class ErrorHandler:
     """
     Tracks successes, failures, and skips across a processing run.
-    Implements a circuit-breaker pattern and sends email notifications.
+    Implements a circuit-breaker pattern and sends run notifications.
     """
 
     def __init__(self, cfg: AppConfig):
@@ -123,12 +139,14 @@ class ErrorHandler:
     # ------------------------------------------------------------------
 
     def send_notification(self, critical_error: Optional[Exception] = None, unattended: bool = False) -> bool:
-        if not self.cfg.notifications.send_notifications:
+        settings = self.cfg.notifications
+        if not settings.send_notifications:
             return False
 
-        recipient = self.cfg.notifications.email.to_email
-        if not recipient:
-            logger.warning("[ErrorHandler] Notification email not configured")
+        recipient = settings.email.to_email
+        telegram_configured = settings.telegram.chat_id != ""
+        if not recipient and not telegram_configured:
+            logger.warning("[ErrorHandler] No notification channel configured")
             return False
 
         if critical_error:
@@ -140,20 +158,30 @@ class ErrorHandler:
                 subject += f" ({self.failed} errors)"
         body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
         body = f"Gmail date filters: {self._range_text()}\n\n" + body
-        html_body = self._details_html(body)
-        body += self._details_text()
+        text_body = body + self._details_text()
 
-        try:
-            self._send_email(recipient, subject, body, html_body)
-            logger.info("[ErrorHandler] Notification accepted by Resend for %s", recipient)
-            return True
-        except NotificationError as exc:
-            logger.warning("[ErrorHandler] Failed to send notification: %s", exc)
-        except Exception:
-            # Third-party errors can include authorization headers or message data.
-            logger.warning("[ErrorHandler] Failed to send notification; diagnostic details withheld")
+        accepted = False
+        if recipient:
+            try:
+                self._send_email(recipient, subject, text_body, self._details_html(body))
+                logger.info("[ErrorHandler] Notification accepted by Resend for %s", recipient)
+                accepted = True
+            except NotificationError as exc:
+                logger.warning("[ErrorHandler] Failed to send Resend notification: %s", exc)
+            except Exception:
+                logger.warning("[ErrorHandler] Failed to send Resend notification; diagnostic details withheld")
 
-        return False
+        if telegram_configured:
+            try:
+                self._send_telegram(f"{subject}\n\n{text_body}")
+                logger.info("[ErrorHandler] Notification accepted by Telegram")
+                accepted = True
+            except NotificationError as exc:
+                logger.warning("[ErrorHandler] Failed to send Telegram notification: %s", exc)
+            except Exception:
+                logger.warning("[ErrorHandler] Failed to send Telegram notification; diagnostic details withheld")
+
+        return accepted
 
     def _unattended_body(self, critical_error: Optional[Exception]) -> str:
         lines = ["Receipt Scraper unattended run", f"Scanned: {self.scanned}",
@@ -312,3 +340,33 @@ class ErrorHandler:
                     raise NotificationError("Resend returned no email ID; notification acceptance could not be confirmed")
         except requests.RequestException:
             raise NotificationError("Resend request failed or timed out; notification acceptance could not be confirmed") from None
+
+    def _send_telegram(self, text: str) -> None:
+        settings = self.cfg.notifications.telegram
+        try:
+            token = get_secret(settings.bot_token_secret, Path(settings.bws_config_file)).strip()
+        except ConnectionCheckError:
+            raise NotificationError("Could not load the Telegram bot token from BWS; check notifications.telegram.bot_token_secret and BWS access") from None
+        if not re.fullmatch(_TELEGRAM_TOKEN_PATTERN, token):
+            raise NotificationError("The BWS Telegram secret must contain a bot token")
+
+        if len(text) > _TELEGRAM_MESSAGE_LIMIT:
+            suffix = "\n\nSummary truncated. See the application logs for details."
+            text = text[:_TELEGRAM_MESSAGE_LIMIT - len(suffix)].rstrip() + suffix
+
+        try:
+            with requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": settings.chat_id, "text": text},
+                timeout=settings.timeout, allow_redirects=False,
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    raise NotificationError(f"Telegram rejected the notification (HTTP {response.status_code}); check the bot token and chat access")
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if not isinstance(payload, dict) or payload.get("ok") is not True:
+                    raise NotificationError("Telegram did not confirm notification acceptance; check the bot and chat configuration")
+        except requests.RequestException:
+            raise NotificationError("Telegram request failed or timed out; notification acceptance could not be confirmed") from None

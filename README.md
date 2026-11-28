@@ -280,13 +280,10 @@ See [the migration plan](docs/BWS_MIGRATION_PLAN.md) for the remaining work.
 
 ### Run notifications
 
-Error notifications use the [Resend email API](https://resend.com/docs/api-reference/emails/send-email).
-Store the plain API key as a BWS secret named `RESEND_API_KEY` in the configured
-project, accessible to the existing read-only machine account. The key is fetched
-only when sending a notification; no environment-variable or plaintext-key
-fallback is used. SMTP credentials are no longer consumed.
+Set `notifications.send_notifications` to `true` and configure Resend email,
+Telegram, or both.
 
-Set these non-secret values in `config/config.yaml`:
+Set the destinations and BWS secret names in `config/config.yaml`.
 
 ```yaml
 notifications:
@@ -297,15 +294,28 @@ notifications:
     api_key_secret: RESEND_API_KEY
     bws_config_file: bws.json
     timeout: 30
+  telegram:
+    chat_id: 123456789
+    bot_token_secret: TELEGRAM_BOT_TOKEN
+    bws_config_file: bws.json
+    timeout: 30
 ```
 
-Use a sender domain verified in your Resend account. `from_email` is intentionally
-blank until configured. The BWS config path is relative to the application YAML.
-Missing configuration or credentials and failed API requests produce a warning
-without replacing the original processing failure. Success means Resend accepted
-the email, not confirmed delivery. Sending is not automatically retried after an
-uncertain response. Dry runs do not send notifications. Configuration validation
-and automated notification tests do not contact Resend or read live API keys.
+For email, use a sender domain verified in Resend and store the API key as
+`RESEND_API_KEY` in BWS. Leave `notifications.email.to_email` blank to disable
+email. [Resend email API](https://resend.com/docs/api-reference/emails/send-email)
+
+For Telegram, create a bot with BotFather, start the bot in a private chat or give
+it permission to post in the destination group or channel, and store its token
+as `TELEGRAM_BOT_TOKEN` in BWS. Set `chat_id` to the numeric chat ID or an
+`"@channel_username"`. After messaging the bot, you can read the ID from
+`message.chat.id` in a `getUpdates` response. Leave `chat_id` blank to disable
+Telegram. [Telegram bot tutorial](https://core.telegram.org/bots/tutorial) · [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+
+Each BWS config path is relative to the application YAML. Give the runtime
+account read access to the configured secrets. Each channel logs its own
+failures, and the run counts notification delivery as successful when at least
+one provider accepts the summary. Dry runs skip notifications.
 
 Set `skip_failed_emails` and `max_consecutive_errors` in the top-level
 `error_handling` section.
@@ -314,6 +324,8 @@ Summaries include Gmail date filters, scanned messages, saved files, duplicates,
 and failures. When applicable, tables list saved files with Drive links and messages
 that need discovery. Received dates use Gmail timestamps in UTC when available;
 otherwise the email Date header is shown. Date filters are reported as used.
+Telegram sends the summary as plain text and truncates messages over 4,096
+characters. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
 
 ### Processing commands
 

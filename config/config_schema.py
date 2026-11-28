@@ -55,9 +55,17 @@ class EmailNotificationConfig(BaseModel):
     timeout: int = Field(default=30, ge=1, le=120)
 
 
+class TelegramConfig(BaseModel):
+    chat_id: int | str = ""
+    bot_token_secret: str = Field(default="TELEGRAM_BOT_TOKEN", min_length=1)
+    bws_config_file: str = "bws.json"  # Relative to the application config file.
+    timeout: int = Field(default=30, ge=1, le=120)
+
+
 class NotificationsConfig(BaseModel):
     send_notifications: bool = True
     email: EmailNotificationConfig = Field(default_factory=EmailNotificationConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     recurring_bill_days: dict[str, Annotated[int, Field(ge=1, le=366)]] = Field(
         default_factory=lambda: {"mei-avivim": 75, "arnona-tel-aviv": 75}
     )

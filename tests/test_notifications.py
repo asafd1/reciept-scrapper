@@ -1,4 +1,5 @@
-"""Resend notification tests: no actual email, BWS access, or HTTP requests."""
+"""Notification tests with mocked BWS and HTTP requests."""
+import logging
 import tempfile
 import unittest
 from pathlib import Path
@@ -180,11 +181,13 @@ class NotificationTests(unittest.TestCase):
             path = Path(directory) / "app.yaml"
             path.write_text(
                 "drive:\n  base_folder_id: test\nnotifications:\n"
-                "  email:\n    bws_config_file: secrets/bws.json\n",
+                "  email:\n    bws_config_file: secrets/bws.json\n"
+                "  telegram:\n    bws_config_file: secrets/telegram.json\n",
                 encoding="utf-8",
             )
             cfg = load_config(str(path))
             self.assertEqual(cfg.notifications.email.bws_config_file, str(Path(directory) / "secrets" / "bws.json"))
+            self.assertEqual(cfg.notifications.telegram.bws_config_file, str(Path(directory) / "secrets" / "telegram.json"))
 
     def test_circuit_breaker_uses_error_handling_threshold(self):
         cfg = AppConfig.model_validate({
@@ -197,6 +200,58 @@ class NotificationTests(unittest.TestCase):
         handler.consecutive_errors = 5
         with self.assertLogs("src.errors.handler", level="CRITICAL"):
             self.assertTrue(handler.should_stop())
+
+    def test_telegram_only_sends_unattended_summary(self):
+        self.cfg.notifications.email.to_email = ""
+        self.cfg.notifications.telegram.chat_id = -1001234567890
+        self.cfg.notifications.telegram.timeout = 12
+        self.key.return_value = "123456:mock-token"
+        self.response.json.return_value = {"ok": True, "result": {"message_id": 1}}
+        self.assertTrue(self.handler.send_notification(RuntimeError("Google authentication"), unattended=True))
+        self.key.assert_called_once_with("TELEGRAM_BOT_TOKEN", Path("bws.json"))
+        self.http.assert_called_once()
+        self.assertEqual(self.http.call_args.args, ("https://api.telegram.org/bot123456:mock-token/sendMessage",))
+        request = self.http.call_args.kwargs
+        self.assertEqual(request["json"]["chat_id"], -1001234567890)
+        self.assertIn("Receipt Scraper: Critical Error", request["json"]["text"])
+        self.assertIn("Stopped during Google authentication.", request["json"]["text"])
+        self.assertEqual(request["timeout"], 12)
+        self.assertFalse(request["allow_redirects"])
+
+    def test_telegram_and_resend_are_independent(self):
+        self.cfg.notifications.telegram.chat_id = "@receipts"
+        for email_fails in (True, False):
+            with self.subTest(email_fails=email_fails):
+                self.key.side_effect = ["re_test-secret", "123456:mock-token"]
+                email_error = requests.Timeout("private email request")
+                telegram_error = requests.Timeout("https://api.telegram.org/bot123456:mock-token/sendMessage")
+                self.response.json.return_value = {"ok": True} if email_fails else {"id": "email-id"}
+                self.http.side_effect = [email_error, self.response] if email_fails else [self.response, telegram_error]
+                with self.assertLogs("src.errors.handler", level="INFO") as logs:
+                    self.assertTrue(self.handler.send_notification())
+                self.assertNotIn("mock-token", " ".join(logs.output))
+                self.assertIn("Failed to send", " ".join(logs.output))
+        self.assertEqual(self.http.call_count, 4)
+
+    def test_telegram_rejection_is_sanitized_and_long_summary_is_truncated(self):
+        self.cfg.notifications.email.to_email = ""
+        self.cfg.notifications.telegram.chat_id = "@receipts"
+        self.key.return_value = "123456:mock-token"
+        self.response.json.return_value = {"ok": False, "description": "private response"}
+        self.handler.warnings.append("x" * 5000)
+        with self.assertLogs("src.errors.handler", level="WARNING") as logs:
+            self.assertFalse(self.handler.send_notification(unattended=True))
+        self.assertNotIn("private response", " ".join(logs.output))
+        message = self.http.call_args.kwargs["json"]["text"]
+        self.assertLessEqual(len(message), 4096)
+        self.assertIn("Summary truncated.", message)
+
+    def test_telegram_token_is_redacted_from_http_debug_logs(self):
+        http_logger = logging.getLogger("urllib3.connectionpool")
+        with self.assertLogs(http_logger, level="DEBUG") as logs:
+            http_logger.debug("POST %s HTTP/1.1", "/bot123456:mock-token/sendMessage")
+        self.assertNotIn("mock-token", logs.output[0])
+        self.assertIn("/bot[REDACTED]/sendMessage", logs.output[0])
 
 
 if __name__ == "__main__":

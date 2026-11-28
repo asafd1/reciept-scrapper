@@ -67,6 +67,8 @@ def verify_runtime_access(app_config):
     if notifications.send_notifications:
         if notifications.email.to_email:
             get_secret(notifications.email.api_key_secret, Path(notifications.email.bws_config_file))
+        if notifications.telegram.chat_id != "":
+            get_secret(notifications.telegram.bot_token_secret, Path(notifications.telegram.bws_config_file))
     return {"runtime_access_valid": True}
 
 

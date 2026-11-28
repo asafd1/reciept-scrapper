@@ -98,7 +98,7 @@ DEPLOY_USER ALL=(receipt-scraper) NOPASSWD: ALL
 
 Verify with `sudo -n -k -u receipt-scraper true && echo 'Service account access is available'`. This permits the SSH login user to run any command as `receipt-scraper`, but does not itself grant passwordless root access. It does allow the SSH login user to change the application and exercise the service account's access to its data and BWS-backed secrets. Verify root access separately with `sudo -n -k -u root true`; it should fail unless another rule grants passwordless root access. Remove the rule with `sudo rm /etc/sudoers.d/receipt-scraper-deploy` when it is no longer needed.
 
-Before deploying, set `notifications.send_notifications`, the recipient, and the verified Resend sender in the local configuration. Preserve the existing Google OAuth client, authorized-user JSON, and Resend API key in BWS. Runtime BWS access must be read-only for both projects. Google OAuth consent and BWS write operations remain explicit Windows provisioning steps; do not run them from the timer.
+Before deploying, set `notifications.send_notifications` and configure at least one destination. Email needs a recipient, a verified Resend sender, and a Resend API key in BWS. Telegram needs a destination chat and a bot token in BWS. Preserve the existing Google OAuth client and authorized-user JSON in BWS. Runtime BWS access must be read-only for the configured projects. Google OAuth consent and BWS write operations remain explicit Windows provisioning steps outside the timer. See [run notifications](../README.md#run-notifications) for the YAML settings.
 
 From Windows, deploy the application and configuration. This also installs the Python dependencies into the virtual environment as `receipt-scraper`:
 
