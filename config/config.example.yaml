@@ -90,10 +90,6 @@ notifications:
     bot_token_secret: TELEGRAM_BOT_TOKEN  # Bot token stored in BWS.
     bws_config_file: bws.json
     timeout: 30
-  # Maximum days between bills by vendor ID. Use {} to disable recurring bill warnings.
-  recurring_bill_days:
-    mei-avivim: 75
-    arnona-tel-aviv: 75
 
 # Error handling
 error_handling:

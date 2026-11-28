@@ -46,8 +46,13 @@ For scheduled imports and the live web service on Linux, see the
 The unattended run refreshes the dashboard database before sending its daily
 email. Mei Avivim and Tel Aviv Arnona warn when the latest dated bill is more
 than 75 days old, or when a current bill is missing its property number,
-reference, issue date, billing period, or amount. Adjust
-`notifications.recurring_bill_days` to add another vendor ID or change its threshold.
+reference, issue date, billing period, or amount. Set `recurring_bill_days` in a
+vendor's YAML to enable these checks for that vendor. The longest configured
+threshold also extends the unattended Drive import window when it reaches back
+farther than January 1. Existing `notifications.recurring_bill_days` maps still
+take precedence, including an empty map. To migrate, copy the configured values
+to the vendor YAML files, omit the field for vendors without checks, and remove
+the old map.
 Outside the Linux dashboard service, set `BILL_DATA_DIR` to the dashboard data
 directory to enable the same checks during an unattended run.
 

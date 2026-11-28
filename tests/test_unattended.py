@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 from google.auth.exceptions import RefreshError
 from config.config_schema import AppConfig
+from src.bill_report import sync_drive
 from src.errors.handler import ErrorHandler
-from src.main import _run, cli
+from src.main import _check_recurring_bills, _run, cli
 from src.secrets.connection import ConnectionCheckError, _read_token
 from src.vendors.service import DiscoveryRequired
 
@@ -91,6 +92,11 @@ class UnattendedTests(unittest.TestCase):
     def test_recurring_bill_import_runs_before_unattended_notification(self):
         self.cfg.notifications.send_notifications = True
         self.cfg.notifications.email.to_email = 'recipient@example.com'
+        for vendor, days in (('mei-avivim', 90), ('arnona-tel-aviv', 75)):
+            Path(self.tmp.name, f'{vendor}.yaml').write_text(
+                f'id: {vendor}\nname: {vendor}\nmatch: {{senders: [bills@example.com]}}\nrecurring_bill_days: {days}\n',
+                encoding='utf-8',
+            )
         with (
             patch.dict(os.environ, {'STATE_DIRECTORY': self.tmp.name, 'BILL_DATA_DIR': ''}),
             patch('src.main.load_config', return_value=self.cfg),
@@ -99,6 +105,7 @@ class UnattendedTests(unittest.TestCase):
             patch('src.main.DriveStorage'),
             patch('src.main._run'),
             patch('src.secrets.rotation.rotation_notice', return_value=None),
+            patch('src.bill_report.sync_drive', wraps=sync_drive) as sync,
             patch.object(ErrorHandler, '_send_email') as send,
         ):
             drive = client.return_value.drive.files.return_value
@@ -111,12 +118,26 @@ class UnattendedTests(unittest.TestCase):
                 clock.today.return_value = date(2026, 11, 28)
                 result = CliRunner().invoke(cli, ['process', '--unattended'])
         self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(sync.call_args.kwargs['lookback_days'], 90)
         send.assert_called_once()
         _, _, text, html = send.call_args.args
         for body in (text, html):
             self.assertIn('property number', body)
             self.assertIn('mei-avivim.pdf', body)
-            self.assertIn('Arnona Tel Aviv has no dated bill', body)
+            self.assertIn('arnona-tel-aviv has no dated bill', body)
+
+    def test_explicit_empty_legacy_map_disables_vendor_thresholds(self):
+        Path(self.tmp.name, 'mei-avivim.yaml').write_text(
+            'id: mei-avivim\nname: Mei Avivim\nmatch: {senders: [bills@example.com]}\nrecurring_bill_days: 75\n',
+            encoding='utf-8',
+        )
+        self.cfg.notifications.recurring_bill_days = {}
+        handler = ErrorHandler(self.cfg)
+        with (patch('src.bill_report.sync_drive', return_value=(0, 0, 0)) as sync,
+              self.assertLogs('src.main', level='WARNING')):
+            self.assertFalse(_check_recurring_bills(Mock(), self.cfg, Path(self.tmp.name), handler))
+        self.assertEqual(sync.call_args.kwargs['lookback_days'], 0)
+        self.assertEqual(handler.warnings, [])
 
     def test_interactive_warning_reaches_stdout(self):
         with patch('src.main._load_and_log', return_value=self.cfg), patch('src.secrets.rotation.rotation_notice', return_value='expiry warning'), patch('src.main.GmailClient'), patch('src.main.DriveStorage'), patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'):

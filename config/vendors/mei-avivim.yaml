@@ -1,5 +1,6 @@
 version: 1
 id: mei-avivim
+recurring_bill_days: 75
 identity_domains: [meiavivim.co.il]
 name: מי אביבים
 display_name: מי אביבים

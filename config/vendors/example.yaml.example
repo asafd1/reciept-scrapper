@@ -4,6 +4,8 @@ version: 1
 id: example-vendor
 name: Example Vendor
 display_name: Example Vendor
+# Optional maximum days between bills before an overdue warning.
+# recurring_bill_days: 75
 match:
   senders:
     - billing@example.com

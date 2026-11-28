@@ -1,5 +1,6 @@
 version: 1
 id: iec
+recurring_bill_days: 75
 name: Israel Electric Corporation
 display_name: חברת החשמל
 identity_domains: [iec.co.il]

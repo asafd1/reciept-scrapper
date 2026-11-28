@@ -66,9 +66,8 @@ class NotificationsConfig(BaseModel):
     send_notifications: bool = True
     email: EmailNotificationConfig = Field(default_factory=EmailNotificationConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
-    recurring_bill_days: dict[str, Annotated[int, Field(ge=1, le=366)]] = Field(
-        default_factory=lambda: {"mei-avivim": 75, "arnona-tel-aviv": 75}
-    )
+    # Compatibility for deployments that have not moved thresholds into vendor YAML yet.
+    recurring_bill_days: dict[str, Annotated[int, Field(ge=1, le=366)]] | None = None
 
 
 class ErrorHandlingConfig(BaseModel):

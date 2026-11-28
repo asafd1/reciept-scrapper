@@ -77,6 +77,7 @@ class Vendor(StrictModel):
     vendor_key: str | None = None  # Optional issuer key for shared invoice platforms.
     identity_domains: list[str] = Field(default_factory=list)
     document_type: Literal["bill", "invoice", "receipt", "other"] | None = None
+    recurring_bill_days: int | None = Field(default=None, ge=1, le=366)
     metadata: MetadataRules = Field(default_factory=MetadataRules)
     match: Match
     allowed_hosts: list[str] = Field(default_factory=list)

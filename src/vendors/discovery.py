@@ -204,6 +204,7 @@ class VendorLearner:
                         display_name=existing.display_name if existing else vendor_name,
                         vendor_key=existing.vendor_key if existing else None,
                         document_type=existing.document_type if existing else None,
+                        recurring_bill_days=existing.recurring_bill_days if existing else None,
                         metadata=existing.metadata if existing else {},
                         match=existing.match if existing else Match(senders=[sender], subject_pattern=subject_pattern),
                         allowed_hosts=hosts, steps=steps, timeout=self.cfg.discovery.timeout,

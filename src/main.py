@@ -144,7 +144,6 @@ def _process_unattended(config, dry_run, limit, verbose):
             logging.getLogger(__name__).warning(notice)
         if limit is not None:
             cfg.email.max_threads_per_run = limit
-        registry = VendorRegistry(cfg.vendors.directory) if cfg.vendors.enabled else None
         phase = "Google authentication"
         client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
                              cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
@@ -161,7 +160,7 @@ def _process_unattended(config, dry_run, limit, verbose):
         bill_data_dir = os.environ.get("BILL_DATA_DIR") or os.environ.get("STATE_DIRECTORY")
         if bill_data_dir and not dry_run:
             phase = "bill import"
-            bill_sync_failed = _check_recurring_bills(client.drive, cfg, registry, Path(bill_data_dir), handler)
+            bill_sync_failed = _check_recurring_bills(client.drive, cfg, Path(bill_data_dir), handler)
     except ConnectionCheckError as exc:
         from src.secrets.rotation import recorded_expiry, rotation_command
         expiry = recorded_expiry()
@@ -188,20 +187,26 @@ def _process_unattended(config, dry_run, limit, verbose):
         raise click.exceptions.Exit(1)
 
 
-def _check_recurring_bills(drive, cfg, registry, data_dir, handler) -> bool:
+def _check_recurring_bills(drive, cfg, data_dir, handler) -> bool:
     from datetime import date
     from src.bill_report import recurring_bill_warnings, sync_drive
     from src.bill_store import BillStore
 
+    registry = VendorRegistry(cfg.vendors.directory)
+    logger = logging.getLogger(__name__)
     limits = cfg.notifications.recurring_bill_days
+    if limits is None:
+        limits = {slug: vendor.recurring_bill_days for slug, vendor in registry.vendors.items()
+                  if vendor.recurring_bill_days is not None}
+    else:
+        logger.warning("Move notifications.recurring_bill_days into the vendor YAML files, then remove the legacy map.")
     with closing(BillStore(data_dir / 'bills.sqlite3')) as store:
-        if registry:
-            store.update_vendor_names({slug: vendor.display_name or vendor.name
-                                       for slug, vendor in registry.vendors.items()})
+        store.update_vendor_names({slug: vendor.display_name or vendor.name
+                                   for slug, vendor in registry.vendors.items()})
         imported, unchanged, failed = sync_drive(drive, cfg.drive.base_folder_id, store,
                                                  lookback_days=max(limits.values(), default=0))
         store.record_sync(failed)
-        logging.getLogger(__name__).info("Bill import: %s imported, %s unchanged, %s failed", imported, unchanged, failed)
+        logger.info("Bill import: %s imported, %s unchanged, %s failed", imported, unchanged, failed)
         if failed:
             handler.warnings.append(f"Warning: {failed} Drive bill PDF(s) failed to import. Check service logs.")
         handler.warnings.extend(recurring_bill_warnings(store.report_rows(), store.vendor_names(), limits, date.today()))
