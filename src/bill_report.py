@@ -1,7 +1,7 @@
 """Import recurring bills from Drive and render a self-contained HTML dashboard."""
 from base64 import b64encode
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from html import escape
 import os
@@ -22,9 +22,11 @@ SERVICE_LABELS = {
 }
 
 
-def sync_drive(drive, root: str, store, *, all_years: bool = False) -> tuple[int, int, int]:
+def sync_drive(drive, root: str, store, *, all_years: bool = False,
+               lookback_days: int = 0) -> tuple[int, int, int]:
     today = date.today()
-    date_range = None if all_years else (today.replace(month=1, day=1), today)
+    start = min(today.replace(month=1, day=1), today - timedelta(days=lookback_days))
+    date_range = None if all_years else (start, today)
     folders = [(root, None)]
     seen = set()
     imported = unchanged = failed = 0
@@ -45,14 +47,14 @@ def sync_drive(drive, root: str, store, *, all_years: bool = False) -> tuple[int
                 vendor = identify_vendor(name) or inherited_vendor
                 if mime == FOLDER:
                     if (date_range and folder == root and len(name) == 4 and name.isascii()
-                            and name.isdecimal() and name != str(today.year)):
+                            and name.isdecimal() and not start.year <= int(name) <= today.year):
                         continue
                     folders.append((item['id'], vendor))
                 elif vendor and (mime == 'application/pdf' or name.lower().endswith('.pdf')):
                     properties = item.get('appProperties', {})
                     receipt_date = drive_date(properties.get('receiptDate'))
                     if (date_range and properties.get('receiptDateSource') == 'document' and receipt_date
-                            and not date_range[0] <= receipt_date <= date_range[1]):
+                            and (receipt_date > today or (receipt_date < start and vendor != 'arnona-tel-aviv'))):
                         continue
                     file_id = item['id']
                     version = item.get('md5Checksum') or item.get('version') or ''
@@ -83,6 +85,46 @@ def drive_date(value: str | None) -> date | None:
 
 def bill_date(row):
     return row['issue_date'] or row['period_end']
+
+
+def recurring_bill_warnings(rows, vendor_names, limits, today: date) -> list[str]:
+    warnings = []
+    for vendor, days in limits.items():
+        name = vendor_names.get(vendor, vendor)
+        earliest = today - timedelta(days=days)
+        review_start = min(earliest, today.replace(month=1, day=1)).isoformat()
+        latest = None
+        for row in rows:
+            if row['vendor'] != vendor or row['kind'] in {'receipt', 'annual summary'}:
+                continue
+            date_text = bill_date(row)
+            day = date.fromisoformat(date_text) if date_text else None
+            if day and day <= today and (latest is None or day > latest):
+                latest = day
+            if date_text and date_text < review_start and (row['period_start'] or '') < review_start:
+                continue
+            missing = []
+            if not row['issue_date']:
+                missing.append('issue date')
+            if row['billed_minor'] is None and row['due_minor'] is None:
+                missing.append('bill amount')
+            if vendor in {'mei-avivim', 'arnona-tel-aviv'}:
+                if not row['property_id']:
+                    missing.append('property number')
+                if not row['reference']:
+                    missing.append('bill reference')
+                if not row['period_start'] or not row['period_end']:
+                    missing.append('billing period')
+            if missing:
+                warnings.append(f"Warning: {name} could not extract {', '.join(missing)} from {row['filename']}.")
+        if latest is None:
+            warnings.append(f'Warning: {name} has no dated bill in Drive. Expected one within {days} days.')
+        else:
+            age = (today - latest).days
+            if age > days:
+                warnings.append(f'Warning: {name} is overdue. Latest bill {latest} was {age} days ago '
+                                f'(limit {days} days).')
+    return warnings
 
 
 def chartable_bills(rows):

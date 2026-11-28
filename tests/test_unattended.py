@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -86,6 +87,36 @@ class UnattendedTests(unittest.TestCase):
             result = CliRunner().invoke(cli, ['process', '--unattended'])
         self.assertEqual(result.exit_code, 0)
         self.assertIn('expiry warning', notify.call_args.args[0]._unattended_body(None))
+
+    def test_recurring_bill_import_runs_before_unattended_notification(self):
+        self.cfg.errors.send_notifications = True
+        self.cfg.errors.notification_email = 'recipient@example.com'
+        with (
+            patch.dict(os.environ, {'STATE_DIRECTORY': self.tmp.name, 'BILL_DATA_DIR': ''}),
+            patch('src.main.load_config', return_value=self.cfg),
+            patch('src.main._setup_logging'),
+            patch('src.main.GmailClient') as client,
+            patch('src.main.DriveStorage'),
+            patch('src.main._run'),
+            patch('src.secrets.rotation.rotation_notice', return_value=None),
+            patch.object(ErrorHandler, '_send_email') as send,
+        ):
+            drive = client.return_value.drive.files.return_value
+            drive.list.return_value.execute.return_value = {'files': [{
+                'id': 'water', 'name': 'mei-avivim.pdf', 'mimeType': 'application/pdf',
+                'version': '1', 'createdTime': '2026-11-28T00:00:00Z',
+            }]}
+            drive.get_media.return_value.execute.return_value = b'unreadable PDF'
+            with patch('src.bill_report.date', wraps=date) as clock:
+                clock.today.return_value = date(2026, 11, 28)
+                result = CliRunner().invoke(cli, ['process', '--unattended'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        send.assert_called_once()
+        _, _, text, html = send.call_args.args
+        for body in (text, html):
+            self.assertIn('property number', body)
+            self.assertIn('mei-avivim.pdf', body)
+            self.assertIn('Arnona Tel Aviv has no dated bill', body)
 
     def test_interactive_warning_reaches_stdout(self):
         with patch('src.main._load_and_log', return_value=self.cfg), patch('src.secrets.rotation.rotation_notice', return_value='expiry warning'), patch('src.main.GmailClient'), patch('src.main.DriveStorage'), patch('src.main.EmailProcessor'), patch('src.main.ReceiptResolver'), patch('src.main._run'):

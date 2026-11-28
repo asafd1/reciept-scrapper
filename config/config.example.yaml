@@ -87,6 +87,10 @@ errors:
     timeout: 30
   skip_failed_emails: true
   max_consecutive_errors: 10
+  # Maximum days between bills by vendor ID. Use {} to disable recurring bill warnings.
+  recurring_bill_days:
+    mei-avivim: 75
+    arnona-tel-aviv: 75
 
 # Processing behaviour
 processing:

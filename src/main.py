@@ -128,6 +128,7 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
 def _process_unattended(config, dry_run, limit, verbose):
     handler = None
     critical = None
+    bill_sync_failed = False
     phase = "configuration"
     try:
         if limit is not None and limit < 1:
@@ -143,8 +144,7 @@ def _process_unattended(config, dry_run, limit, verbose):
             logging.getLogger(__name__).warning(notice)
         if limit is not None:
             cfg.email.max_threads_per_run = limit
-        if cfg.vendors.enabled:
-            VendorRegistry(cfg.vendors.directory)
+        registry = VendorRegistry(cfg.vendors.directory) if cfg.vendors.enabled else None
         phase = "Google authentication"
         client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
                              cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
@@ -158,6 +158,10 @@ def _process_unattended(config, dry_run, limit, verbose):
         resolver = ReceiptResolver(cfg, None, allow_discovery=False)
         phase = "message processing"
         _run(processor, storage, handler, cfg, dry_run, resolver, unattended=True)
+        bill_data_dir = os.environ.get("BILL_DATA_DIR") or os.environ.get("STATE_DIRECTORY")
+        if bill_data_dir and not dry_run:
+            phase = "bill import"
+            bill_sync_failed = _check_recurring_bills(client.drive, cfg, registry, Path(bill_data_dir), handler)
     except ConnectionCheckError as exc:
         from src.secrets.rotation import recorded_expiry, rotation_command
         expiry = recorded_expiry()
@@ -180,8 +184,28 @@ def _process_unattended(config, dry_run, limit, verbose):
     delivered = handler.send_notification(critical, unattended=True)
     if not delivered:
         logging.getLogger(__name__).error("Unattended summary delivery failed or is not configured")
-    if critical or handler.failed or not delivered:
+    if critical or handler.failed or bill_sync_failed or not delivered:
         raise click.exceptions.Exit(1)
+
+
+def _check_recurring_bills(drive, cfg, registry, data_dir, handler) -> bool:
+    from datetime import date
+    from src.bill_report import recurring_bill_warnings, sync_drive
+    from src.bill_store import BillStore
+
+    limits = cfg.errors.recurring_bill_days
+    with closing(BillStore(data_dir / 'bills.sqlite3')) as store:
+        if registry:
+            store.update_vendor_names({slug: vendor.display_name or vendor.name
+                                       for slug, vendor in registry.vendors.items()})
+        imported, unchanged, failed = sync_drive(drive, cfg.drive.base_folder_id, store,
+                                                 lookback_days=max(limits.values(), default=0))
+        store.record_sync(failed)
+        logging.getLogger(__name__).info("Bill import: %s imported, %s unchanged, %s failed", imported, unchanged, failed)
+        if failed:
+            handler.warnings.append(f"Warning: {failed} Drive bill PDF(s) failed to import. Check service logs.")
+        handler.warnings.extend(recurring_bill_warnings(store.report_rows(), store.vendor_names(), limits, date.today()))
+    return bool(failed)
 
 
 @cli.command('bill-report')

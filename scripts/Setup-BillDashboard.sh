@@ -77,7 +77,6 @@ cat > "$import_override" <<EOF
 [Service]
 StateDirectory=$state_name
 StateDirectoryMode=0700
-ExecStart=$python -m src.main bill-report --no-html --data-dir $state
 EOF
 cat > "$web_override" <<EOF
 [Service]

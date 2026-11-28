@@ -3,7 +3,7 @@ Pydantic configuration models — loaded from config/config.yaml
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Literal
+from typing import Annotated, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -60,6 +60,9 @@ class ErrorsConfig(BaseModel):
     resend: ResendConfig = Field(default_factory=ResendConfig)
     skip_failed_emails: bool = True
     max_consecutive_errors: int = 10
+    recurring_bill_days: dict[str, Annotated[int, Field(ge=1, le=366)]] = Field(
+        default_factory=lambda: {"mei-avivim": 75, "arnona-tel-aviv": 75}
+    )
 
 
 class ProcessingConfig(BaseModel):

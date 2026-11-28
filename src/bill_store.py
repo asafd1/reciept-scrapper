@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, vendor TEXT NOT NULL REFERENCES vendors,
     kind TEXT NOT NULL, reference TEXT, account TEXT, issue_date TEXT,
     period_start TEXT, period_end TEXT, parser_version INTEGER NOT NULL,
-    evidence TEXT NOT NULL, review_reason TEXT, service TEXT
+    evidence TEXT NOT NULL, review_reason TEXT, service TEXT, property_id TEXT
 );
 CREATE TABLE IF NOT EXISTS drive_files (
     id TEXT PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents,
@@ -48,9 +48,11 @@ class BillStore:
         self.connection.executescript(SCHEMA)
         with self.connection:
             self.connection.execute('BEGIN IMMEDIATE')
-            columns = self.connection.execute('PRAGMA table_info(documents)')
-            if not any(column['name'] == 'service' for column in columns):
+            columns = {column['name'] for column in self.connection.execute('PRAGMA table_info(documents)')}
+            if 'service' not in columns:
                 self.connection.execute('ALTER TABLE documents ADD COLUMN service TEXT')
+            if 'property_id' not in columns:
+                self.connection.execute('ALTER TABLE documents ADD COLUMN property_id TEXT')
             self.connection.executemany('INSERT OR IGNORE INTO vendors VALUES (?, ?)',
                                         [(slug, name) for slug, (name, _) in VENDORS.items()])
 
@@ -93,10 +95,16 @@ class BillStore:
                 if parsed is not None:
                     effective_date = (parsed.payment_date if parsed.kind == 'receipt'
                                       else parsed.issue_date or parsed.period_end)
+                    period_start = parsed.period_start
                 else:
                     effective_date = date.fromisoformat(document['effective_date']) if document['effective_date'] else None
+                    period_start = date.fromisoformat(document['period_start']) if document['period_start'] else None
                 effective_date = effective_date or fallback_date
-                if effective_date is None or not date_range[0] <= effective_date <= date_range[1]:
+                # A bill issued in December can cover the first period of the new year.
+                covers_start = (vendor == 'arnona-tel-aviv' and period_start is not None
+                                and date_range[0] <= period_start <= date_range[1]
+                                and effective_date is not None and effective_date < date_range[0])
+                if not covers_start and (effective_date is None or not date_range[0] <= effective_date <= date_range[1]):
                     return False
             if parsed is not None:
                 review = None
@@ -114,16 +122,17 @@ class BillStore:
                         review = 'Bill date is in the future'
                 document_id = self.connection.execute('''
                     INSERT INTO documents (sha256, vendor, kind, reference, account, issue_date,
-                                           period_start, period_end, parser_version, evidence, review_reason, service)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           period_start, period_end, parser_version, evidence, review_reason,
+                                           service, property_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(sha256) DO UPDATE SET kind=excluded.kind, reference=excluded.reference,
                         account=excluded.account, issue_date=excluded.issue_date, period_start=excluded.period_start,
                         period_end=excluded.period_end, parser_version=excluded.parser_version,
                         evidence=excluded.evidence, review_reason=excluded.review_reason,
-                        service=excluded.service RETURNING id
+                        service=excluded.service, property_id=excluded.property_id RETURNING id
                 ''', (digest, vendor, parsed.kind, parsed.reference, parsed.account,
                       iso(parsed.issue_date), iso(parsed.period_start), iso(parsed.period_end),
-                      PARSER_VERSION, parsed.evidence, review, parsed.service)).fetchone()[0]
+                      PARSER_VERSION, parsed.evidence, review, parsed.service, parsed.property_id)).fetchone()[0]
                 self.connection.execute('DELETE FROM bills WHERE document_id = ?', (document_id,))
                 self.connection.execute('DELETE FROM payments WHERE document_id = ?', (document_id,))
                 if parsed.billed is not None or parsed.due is not None:

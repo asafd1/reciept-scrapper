@@ -17,7 +17,7 @@ VENDORS = {
     '019': ('019 Mobile', ('019mobile', '019 mobile', '019')),
 }
 PERIOD_VENDORS = {'iec', 'mei-avivim', 'arnona-tel-aviv'}
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 MONEY = r'(-?\d[\d,]*\.\d{2})'
 DATE = r'\d{1,2}[./]\d{1,2}[./](?:20\d{2}|\d{2})(?!\d)'
 
@@ -48,6 +48,7 @@ class ParsedDocument:
     evidence: str = ''
     related_invoice: str | None = None
     service: str | None = None
+    property_id: str | None = None
 
 
 def capture(pattern: str, text: str) -> str | None:
@@ -123,6 +124,8 @@ def parse_page(vendor: str, raw: str, ordered: str, *, service: str | None = Non
                               due=money(r'^ *₪? *' + MONEY + r' *סה"כ לתשלום כולל מע"מ *$', raw),
                               evidence='Page 1 · invoice total and total due including VAT')
     if vendor == 'arnona-tel-aviv':
+        if 'חשבון ארנונה לתקופה' in raw:
+            return parse_arnona_portal(raw, ordered, day, date_pair)
         start, end = ordered_period(r'חשבון ארנונה כללית לתקופה *' + date_pair, raw)
         charge_table = re.search(r'פירוט החיוב/זיכוי\s*([^\f]+?)הכול-סך', raw)
         charges = re.findall(r'^ *' + MONEY + r' *\n *\d{1,3}(?=\s)', charge_table[1], re.M) if charge_table else []
@@ -130,6 +133,7 @@ def parse_page(vendor: str, raw: str, ordered: str, *, service: str | None = Non
         subtotal = sum(int(Decimal(value.replace(',', '')) * 100) for value in charges)
         return ParsedDocument('statement', reference=capture(r'מספר השובר *(\d{6,})', raw),
                               account=capture(r'מספר חשבון הלקוח *(\d{6,})', raw),
+                              property_id=capture(r'מספר הנכס[ \t]+(\d{6,})', raw),
                               issue_date=as_date(capture(day + r' *\n *1\s*\. פרטי הנכס', raw)),
                               period_start=start, period_end=end, billed=due if charges and subtotal == due else None,
                               due=due, paid=money(r'ש"ח בכרטיס אשראי[^\n]*?ספרות\s*' + MONEY + r'\s*נוכה סכום של', raw),
@@ -178,15 +182,52 @@ def parse_page(vendor: str, raw: str, ordered: str, *, service: str | None = Non
         due = money(r'₪\s*' + MONEY + r'\s*\(מ"מע כולל\) לתשלום הסכום', ordered)
         if due is None:
             due = money(r'משולם בהו"ק\s*' + MONEY, raw)
-        start, end = ordered_period(date_pair, ordered)
-        return ParsedDocument('statement', reference=capture(r"(\d{6,})\s*מס' שובר", raw),
-                              account=capture(r"(\d{5,})\s*מס' הנכס", raw),
-                              issue_date=as_date(capture(day + r'\s*תאריך עריכת החשבון', raw)),
+        reference = capture(r"(\d{6,})\s*מס' שובר", raw)
+        property_id = capture(r"(\d{5,})\s*מס' הנכס", raw)
+        issue_date = as_date(capture(day + r'\s*תאריך עריכת החשבון', raw))
+        # The redesigned PDF draws the header labels as graphics. Its text
+        # layer emits the header values in a fixed order under the DB marker.
+        header = re.match(
+            r'[ \t]*DB-[A-Z0-9-]+\s*\n\d{1,2}/20\d{2}\n'
+            + day + r'[ \t]*\n[ \t]*-[ \t]*\n' + day + r'\n(?P<issued>' + DATE + r')'
+            + r'\n\d{2,3}\n\d{6,12}\n\d{6,12}\n(?P<voucher>\d{6,12})\n'
+              r'[^\n]+\n[^\n]+\n[^\n]+\n[^\n]+\n[^\n]*\d[^\n]*\n(?P<property>\d{5,12})\n\d+\n\d+\n',
+            raw,
+        )
+        if header:
+            issue_date = issue_date or as_date(header['issued'])
+            reference = reference or header['voucher']
+            property_id = property_id or header['property']
+            start, end = ordered_period(date_pair, f'{header[1]} - {header[2]}')
+        else:
+            start, end = ordered_period(date_pair, ordered)
+        return ParsedDocument('statement', reference=reference,
+                              account=property_id, property_id=property_id, issue_date=issue_date,
                               period_start=start, period_end=end, due=due,
                               paid=money(r'שולם בהרשאה לחיוב אשראי סכום של\s*' + MONEY, raw),
                               payment_date=as_date(capture(r'^ *בתאריך *' + day, raw)),
                               evidence='Page 1 · current amount due and separately recorded card payment')
     raise ValueError(f'Unsupported vendor: {vendor}')
+
+
+def parse_arnona_portal(raw: str, ordered: str, day: str, date_pair: str) -> ParsedDocument:
+    start, end = ordered_period(date_pair + r'[ \t]+לתקופה ארנונה חשבון', ordered)
+    due = money(r'^[ \t]*' + MONEY + r'[ \t]+לתשלום[ \t]+ח"בש לתשלום הכל-סך', ordered)
+    charges = re.findall(r'^[ \t]*' + MONEY + r'[ \t]+\d{1,3}[ \t]+'
+                         + DATE + r'-' + DATE + r'[ \t]+[^\n]+', ordered, re.M)
+    subtotal = sum(int(Decimal(value.replace(',', '')) * 100) for value in charges)
+    return ParsedDocument(
+        'statement',
+        reference=capture(r'(?<!\d)(\d{6,12})[ \t]+השובר מספר', ordered),
+        account=capture(r'(?<!\d)(\d{6,12})[ \t]+הלקוח חשבון מספר', ordered),
+        property_id=capture(r'(?<!\d)(\d{6,12})[ \t]+הנכס מספר', ordered),
+        issue_date=as_date(capture(day + r'[ \t]+החשבון עריכת תאריך', ordered)),
+        period_start=start, period_end=end,
+        billed=due if charges and subtotal == due else None, due=due,
+        paid=money(r'ש"ח בכרטיס אשראי[^\n]*?ספרות\s*' + MONEY + r'\s*נוכה סכום של', raw),
+        payment_date=as_date(capture(r'נוכה סכום של[ \t]*-' + day + r'ב', raw)),
+        evidence='Page 1 · amount due, current charge breakdown and previous card payment',
+    )
 
 
 def parse_icon_scan(pymupdf, page, tessdata):

@@ -162,7 +162,7 @@ class ErrorHandler:
                  f"Stopped early: {'yes' if critical_error else 'no'}"]
         if critical_error:
             phase = str(critical_error)
-            if phase not in {"configuration", "Google authentication", "Drive validation", "message processing"}:
+            if phase not in {"configuration", "Google authentication", "Drive validation", "message processing", "bill import"}:
                 phase = "processing"
             lines.append(f"Stopped during {phase}.")
         if critical_error or self.failed:

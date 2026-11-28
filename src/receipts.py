@@ -146,8 +146,9 @@ def prepare_receipt(raw: dict, message, cfg: AppConfig, vendor=None, index=0) ->
     vendor_name = safe_component(vendor_name)[:120]
     metadata = document_metadata(raw, message, vendor)
     service = None
-    if (vendor_id == "cellcom" or domain in {"cellcominv.co.il", "cellcom.co.il"}) and raw["data"].lstrip().startswith(b"%PDF-"):
-        parsed = parse_pdf("cellcom", raw["data"])
+    bill_vendor = "cellcom" if domain in {"cellcominv.co.il", "cellcom.co.il"} else vendor_id
+    if bill_vendor in {"cellcom", "mei-avivim", "arnona-tel-aviv"} and raw["data"].lstrip().startswith(b"%PDF-"):
+        parsed = parse_pdf(bill_vendor, raw["data"])
         service = parsed.service
         metadata["issue_date"] = metadata["issue_date"] or parsed.issue_date
         metadata["document_number"] = metadata["document_number"] or parsed.reference

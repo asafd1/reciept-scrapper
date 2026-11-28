@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.bill_parsing import ParsedDocument, cellcom_service, identify_vendor, parse_page
-from src.bill_report import FOLDER, anomaly_flags, chartable_bills, sync_drive, trend_series
+from src.bill_report import FOLDER, anomaly_flags, chartable_bills, recurring_bill_warnings, sync_drive, trend_series
 from src.bill_store import BillStore
 
 
@@ -102,3 +102,48 @@ class BillVendorTests(unittest.TestCase):
         result = parse_page('arnona-tel-aviv', text.replace('450.00', '400.00'), text)
         self.assertIsNone(result.billed)
         self.assertEqual(result.due, 100000)
+
+    def test_arnona_portal_bill_uses_period_for_year_boundary_import(self):
+        raw = 'חשבון ארנונה לתקופה\n.1234 ש"ח בכרטיס אשראי שמסתיים בספרות900.00 נוכה סכום של-26.11.25ב'
+        ordered = ('28.02.2026 - 01.01.2026 לתקופה ארנונה חשבון\n'
+                   '12345678 הלקוח חשבון מספר\n1234567890 השובר מספר\n'
+                   '16.12.2025 החשבון עריכת תאריך    1234567891 הנכס מספר\n'
+                   '550.00  59  28.02.26-01.01.26  ארנונה\n'
+                   '450.00  59  28.02.26-01.01.26  ארנונה\n'
+                   '1,000.00    לתשלום    ח"בש לתשלום הכל-סך    תאריך עד')
+        parsed = parse_page('arnona-tel-aviv', raw, ordered)
+        self.assertEqual((parsed.account, parsed.property_id, parsed.reference),
+                         ('12345678', '1234567891', '1234567890'))
+        self.assertEqual((parsed.billed, parsed.due, parsed.paid), (100000, 100000, 90000))
+        self.assertEqual(parsed.payment_date, date(2025, 11, 26))
+        with TemporaryDirectory() as directory, closing(BillStore(Path(directory) / 'bills.sqlite3')) as store, \
+                patch('src.bill_store.parse_pdf', return_value=parsed):
+            self.assertTrue(store.import_file('file', 'January.pdf', 'url', '1', 'arnona-tel-aviv', b'portal',
+                                              date_range=(date(2026, 1, 1), date(2026, 11, 28))))
+            row, = store.report_rows()
+            self.assertEqual((row['issue_date'], row['period_start'], row['property_id']),
+                             ('2025-12-16', '2026-01-01', '1234567891'))
+
+    def test_mei_avivim_redesigned_header(self):
+        raw = ('  DB-123456-T12345\n4/2026\n26/05/2026\n - \n26/07/2026\n16/08/2026\n62\n'
+               '87654321\n1234567890\n234567891\nלא קיים\nמגורים\nName One\nName Two\n'
+               'Address 12\n987654\n4\n0\nמשולם בהו"ק253.59\n₪')
+        parsed = parse_page('mei-avivim', raw, '')
+        self.assertEqual((parsed.account, parsed.property_id, parsed.reference), ('987654', '987654', '234567891'))
+        self.assertEqual((parsed.issue_date, parsed.period_start, parsed.period_end),
+                         (date(2026, 8, 16), date(2026, 5, 26), date(2026, 7, 26)))
+        self.assertEqual(parsed.due, 25359)
+        self.assertIsNone(parse_page('mei-avivim', raw.replace('DB-', 'XX-'), '').property_id)
+
+    def test_cadence_and_extraction_warnings(self):
+        row = {'vendor': 'mei-avivim', 'kind': 'statement', 'issue_date': '2026-11-01',
+               'period_start': '2026-09-01', 'period_end': '2026-10-31', 'reference': '12345678',
+               'property_id': '987654', 'billed_minor': None, 'due_minor': 12345, 'filename': 'bill.pdf'}
+        limits = {'mei-avivim': 75}
+        self.assertEqual(recurring_bill_warnings([row], {}, limits, date(2027, 1, 15)), [])
+        newer_payment = dict(row, kind='receipt', issue_date='2027-01-15')
+        warnings = recurring_bill_warnings([row, newer_payment], {}, limits, date(2027, 1, 16))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('76 days ago', warnings[0])
+        warnings = recurring_bill_warnings([dict(row, property_id=None)], {}, limits, date(2026, 11, 28))
+        self.assertEqual(warnings, ['Warning: mei-avivim could not extract property number from bill.pdf.'])
