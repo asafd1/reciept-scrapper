@@ -2,7 +2,7 @@
 {% from 'components.html' import dashboard_filters %}
 {% block subtitle %}<p>See what was billed each month and how it breaks down by vendor.</p>{% endblock %}
 {% block content %}
-{{ dashboard_filters('summary', start, end) }}
+{{ dashboard_filters('summary', date_filters) }}
 {% if latest %}
 {% set month, total, counts, delta, partial = latest %}
 {% set count = counts.values()|sum %}

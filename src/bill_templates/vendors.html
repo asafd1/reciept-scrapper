@@ -2,7 +2,7 @@
 {% from 'components.html' import dashboard_filters %}
 {% block subtitle %}<p>Compare a vendor’s charges over time. Select a point to open the original PDF.</p>{% endblock %}
 {% block content %}
-{{ dashboard_filters('vendors', start, end, names, vendor) }}
+{{ dashboard_filters('vendors', date_filters, names, vendor) }}
 <div class="trend-grid">
   {% for name, basis, points, coordinates, line in series %}
   <article class="card section trend">
@@ -20,5 +20,5 @@
   </article>
   {% else %}<p class="card empty">No bills for this selection.</p>{% endfor %}
 </div>
-{% if series %}<p><a href="{{ url_for('history', vendor=vendor or none, start=start, end=end) }}">View bills in history →</a></p>{% endif %}
+{% if series %}<p><a href="{{ url_for('history', vendor=vendor or none, **date_filters) }}">View bills in history →</a></p>{% endif %}
 {% endblock %}

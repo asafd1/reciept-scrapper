@@ -2,14 +2,14 @@
 {% from 'components.html' import pdf, dashboard_filters %}
 {% block subtitle %}<p>Browse the imported bills, payment receipts, and summaries from Drive.</p>{% endblock %}
 {% block content %}
-{{ dashboard_filters('history', start, end, names, vendor) }}
+{{ dashboard_filters('history', date_filters, names, vendor) }}
 {% if rows %}
 <section class="card section history">
   <nav class="pagination" aria-label="Document pages">
     <span>Showing {{ offset + 1 }}–{{ offset + rows|length }} of {{ total }} documents</span>
     <div>
-      {% if page > 1 %}<a href="{{ url_for('history', vendor=vendor or None, start=start, end=end, page=page-1) }}" rel="prev">Previous</a>{% else %}<span aria-disabled="true">Previous</span>{% endif %}
-      {% if page < pages %}<a href="{{ url_for('history', vendor=vendor or None, start=start, end=end, page=page+1) }}" rel="next">Next</a>{% else %}<span aria-disabled="true">Next</span>{% endif %}
+      {% if page > 1 %}<a href="{{ url_for('history', vendor=vendor or none, page=page-1, **date_filters) }}" rel="prev">Previous</a>{% else %}<span aria-disabled="true">Previous</span>{% endif %}
+      {% if page < pages %}<a href="{{ url_for('history', vendor=vendor or none, page=page+1, **date_filters) }}" rel="next">Next</a>{% else %}<span aria-disabled="true">Next</span>{% endif %}
     </div>
   </nav>
   <div class="table-scroll"><table id="document-history">

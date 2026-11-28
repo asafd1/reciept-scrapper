@@ -9,14 +9,37 @@
 </label>
 {%- endmacro %}
 
-{% macro dashboard_filters(endpoint, start, end, names=none, vendor='') -%}
-<form class="filters" method="get" action="{{ url_for(endpoint) }}" aria-label="Filter by timeframe">
+{% macro dashboard_filters(endpoint, dates, names=none, vendor='') -%}
+<form class="filters" method="get" action="{{ url_for(endpoint) }}" aria-label="Dashboard filters">
   {% if names is not none %}{{ vendor_picker(names, vendor) }}{% endif %}
-  <label>From <input type="date" name="start" value="{{ start or '' }}"></label>
-  <label>To <input type="date" name="end" value="{{ end or '' }}"></label>
-  <button type="submit">Apply</button>
-  {% if vendor or start or end %}<a href="{{ url_for(endpoint) }}">Clear filters</a>{% endif %}
+  <label>Time range
+    <select name="range">
+      {% for value, (_, label) in date_ranges.items() %}
+      <option value="{{ value }}"{% if dates.range == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+      <option value="custom"{% if dates.range == 'custom' %} selected{% endif %}>Custom</option>
+    </select>
+  </label>
+  {% if dates.range == 'custom' %}
+  <input type="hidden" name="start" value="{{ dates.start or '' }}">
+  <input type="hidden" name="end" value="{{ dates.end or '' }}">
+  <button type="button" data-edit-dates aria-haspopup="dialog">Edit dates</button>
+  <span class="filter-dates">{% if dates.start %}<time>{{ dates.start }}</time>{% endif %}{% if dates.start and dates.end %} to {% endif %}{% if dates.end %}<time>{{ dates.end }}</time>{% endif %}</span>
+  {% endif %}
+  {% if vendor or dates.range != default_range %}<a href="{{ url_for(endpoint) }}">Clear filters</a>{% endif %}
 </form>
+<dialog class="date-dialog" aria-labelledby="custom-range-title">
+  <form method="get" action="{{ url_for(endpoint) }}">
+    <h2 id="custom-range-title">Custom time range</h2>
+    {% if vendor %}<input type="hidden" name="vendor" value="{{ vendor }}">{% endif %}
+    <input type="hidden" name="range" value="custom">
+    <div class="date-fields">
+      <label>From <input type="date" name="start" required autofocus></label>
+      <label>To <input type="date" name="end" required></label>
+    </div>
+    <button type="button" data-cancel-dates>Cancel</button>
+  </form>
+</dialog>
 {%- endmacro %}
 
 {% macro pdf(row) -%}

@@ -6,13 +6,14 @@
   <title>{{ title }} · Recurring bills</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('favicon') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  {% if date_filters is defined %}<script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>{% endif %}
 </head>
 <body>
   <aside class="sidebar">
     <a class="brand" href="{{ url_for('summary') }}"><img src="{{ url_for('favicon') }}" alt="" width="32" height="32"> Recurring bills</a>
     <nav class="navigation" aria-label="Dashboard">
       {% for endpoint, label, icon in tabs %}
-      <a href="{{ url_for(endpoint, start=start or none, end=end or none) }}"{% if active == endpoint %} aria-current="page"{% endif %}>
+      <a href="{{ url_for(endpoint, **(date_filters|default({}))) }}"{% if active == endpoint %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           {% if icon == 'summary' %}<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
           {% elif icon == 'trend' %}<path d="M3 3v18h18M6 15l4-5 4 3 6-7"/>

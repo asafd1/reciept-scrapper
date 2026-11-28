@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from dateutil.relativedelta import relativedelta
 from flask import Flask, abort, redirect, render_template, request, url_for
 
 from src.bill_queries import document_rows, history_page, read_dashboard, sync_status, vendor_names
@@ -19,6 +20,8 @@ TABS = (
     ('flags', 'Flags & anomalies', 'flag'),
     ('history', 'Bill history', 'history'),
 )
+DATE_RANGES = {'3y': (36, '3 years'), '1y': (12, '1 year'), '6m': (6, '6 months')}
+DEFAULT_RANGE = '1y'
 
 
 def month_summary(bills):
@@ -47,6 +50,8 @@ def create_app(database: Path) -> Flask:
     app.jinja_env.filters['money'] = amount
     app.jinja_env.filters['bill_vendor_name'] = bill_vendor_name
     app.jinja_env.globals['tabs'] = TABS
+    app.jinja_env.globals['date_ranges'] = DATE_RANGES
+    app.jinja_env.globals['default_range'] = DEFAULT_RANGE
 
     @app.after_request
     def response_headers(response):
@@ -54,7 +59,7 @@ def create_app(database: Path) -> Flask:
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Content-Security-Policy'] = (
-            "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; "
+            "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; "
             "base-uri 'none'; frame-ancestors 'none'")
         return response
 
@@ -89,18 +94,18 @@ def create_app(database: Path) -> Flask:
 
     @app.get('/')
     def summary():
-        start, end = selected_dates()
+        start, end, date_filters = selected_dates()
         with read_dashboard(database) as connection:
             bills, _ = chartable_bills(document_rows(connection))
             months, latest = month_summary([row for row in bills if within_dates(bill_date(row), start, end)])
             names = vendor_names(connection)
             failed = read_status(connection)
         return render_template('summary.html', active='summary', title='Monthly summary',
-                               months=months, latest=latest, names=names, failed=failed, start=start, end=end)
+                               months=months, latest=latest, names=names, failed=failed, date_filters=date_filters)
 
     @app.get('/vendors')
     def vendors():
-        start, end = selected_dates()
+        start, end, date_filters = selected_dates()
         with read_dashboard(database) as connection:
             names, vendor = page_filters(connection)
             bills, _ = chartable_bills(document_rows(connection))
@@ -112,11 +117,11 @@ def create_app(database: Path) -> Flask:
             line = ' '.join(f'{x:.1f},{y:.1f}' for x, y in coordinates)
             series.append((bill_vendor_name(names[slug], points[0][2].get('service')), basis, points, coordinates, line))
         return render_template('vendors.html', active='vendors', title='Vendors over time',
-                               series=series, names=names, vendor=vendor, failed=failed, start=start, end=end)
+                               series=series, names=names, vendor=vendor, failed=failed, date_filters=date_filters)
 
     @app.get('/flags')
     def flags():
-        start, end = selected_dates()
+        start, end, date_filters = selected_dates()
         with read_dashboard(database) as connection:
             names, vendor = page_filters(connection)
             rows = document_rows(connection)
@@ -130,11 +135,11 @@ def create_app(database: Path) -> Flask:
                    and within_dates(document_date(row), start, end)]
         flagged.sort(key=lambda item: item[3] or '', reverse=True)
         return render_template('flags.html', active='flags', title='Flags & anomalies',
-                               names=names, vendor=vendor, flagged=flagged, failed=failed, start=start, end=end)
+                               names=names, vendor=vendor, flagged=flagged, failed=failed, date_filters=date_filters)
 
     @app.get('/history')
     def history():
-        start, end = selected_dates()
+        start, end, date_filters = selected_dates()
         with read_dashboard(database) as connection:
             names, vendor = page_filters(connection)
             rows, total, page, pages, offset = history_page(connection, vendor, start, end,
@@ -142,7 +147,7 @@ def create_app(database: Path) -> Flask:
             failed = read_status(connection)
         return render_template('history.html', active='history', title='Bill history', rows=rows, total=total,
                                page=page, pages=pages, offset=offset, names=names, vendor=vendor,
-                               start=start, end=end, failed=failed)
+                               date_filters=date_filters, failed=failed)
 
     return app
 
@@ -158,10 +163,21 @@ def within_dates(day, start, end):
 
 
 def selected_dates():
-    start, end = (parse_date_filter(request.args.get(key)) for key in ('start', 'end'))
-    if start and end and start > end:
-        abort(400, 'The start date must be on or before the end date.')
-    return start, end
+    selected = request.args.get('range')
+    if selected == 'custom' or (not selected and (request.args.get('start') or request.args.get('end'))):
+        start, end = (parse_date_filter(request.args.get(key)) for key in ('start', 'end'))
+        if not (start or end):
+            abort(400, 'Choose dates for the custom range.')
+        if start and end and start > end:
+            abort(400, 'The start date must be on or before the end date.')
+        return start, end, {'range': 'custom', 'start': start, 'end': end}
+
+    selected = selected or DEFAULT_RANGE
+    if selected not in DATE_RANGES:
+        abort(400, 'Choose a time range from the dashboard.')
+    today = date.today()
+    start = today - relativedelta(months=DATE_RANGES[selected][0])
+    return start.isoformat(), today.isoformat(), {'range': selected}
 
 
 def parse_date_filter(value):

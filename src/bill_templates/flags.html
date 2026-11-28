@@ -2,7 +2,7 @@
 {% from 'components.html' import pdf, dashboard_filters %}
 {% block subtitle %}<p>Review unusual charges, possible duplicates, and documents that need a closer look.</p>{% endblock %}
 {% block content %}
-{{ dashboard_filters('flags', start, end, names, vendor) }}
+{{ dashboard_filters('flags', date_filters, names, vendor) }}
 <section class="card section">
   <div class="section-heading"><h2>For review</h2><span class="badge">{{ flagged|length }}</span></div>
   {% if flagged %}<ul class="flag-list">
