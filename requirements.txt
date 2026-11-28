@@ -8,7 +8,7 @@ google-api-python-client>=2.116.0
 beautifulsoup4>=4.12.3
 lxml>=5.1.0
 
-# HTTP requests (custom extraction)
+# HTTP requests and vendor workflows
 requests>=2.31.0
 playwright>=1.49.0,<2
 pypdf>=6.0.0,<8

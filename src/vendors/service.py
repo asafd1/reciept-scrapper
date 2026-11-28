@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import logging
 
-from src.extractors.custom import extract_from_email_body
 from .discovery import VendorLearner, discovery_hosts
 from .engine import VendorEngine
-from .network import validate_pdf
 from .registry import VendorRegistry
 
 logger = logging.getLogger(__name__)
@@ -44,15 +42,10 @@ class ReceiptResolver:
     def resolve(self, message, dry_run=False):
         vendor = self.registry.match(message) if self.registry else None
         try:
-            if vendor and (vendor.steps or vendor.legacy_rule):
+            if vendor and vendor.steps:
                 result = self.engine.run(vendor, message)
                 if result:
                     return result
-            result = extract_from_email_body(message, self.cfg)
-            if result:
-                for receipt in result:
-                    validate_pdf(receipt["data"], self.cfg.drive.max_file_size_mb * 1024 * 1024)
-                return result
         except Exception as exc:
             if "BrowserType.launch" in str(exc) and "Executable doesn't exist" in str(exc):
                 raise DiscoveryRequired("Playwright Chromium is not installed. Install it with python -m playwright install chromium, or set PLAYWRIGHT_BROWSERS_PATH to the installed browser directory.") from exc

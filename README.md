@@ -420,11 +420,11 @@ Unattended runs never prompt or discover; run `python -m src.main process`
 interactively to resolve the messages listed in their summary. Discovery logs
 step outcomes and categorized failures without email bodies or signed URLs.
 
-Processing first tries allowed attachments, then a matching vendor flow, then
-legacy inline auto-detection rules if no vendor matched. Unknown or broken flows
-enter discovery. Upload/storage failures use the existing error handling rather
-than triggering vendor learning. Gmail searches individual messages, and only a
-successfully processed message receives the processed label; duplicates count as
+Processing first tries allowed attachments, then a matching vendor flow.
+Unknown or broken flows enter discovery. Upload/storage failures use the
+existing error handling rather than triggering vendor learning. Gmail searches
+individual messages, and only a successfully processed message receives the
+processed label; duplicates count as
 completed. Unresolved messages remain eligible on the next run. The run limit
 applies to matching messages. Dry-run still reads Gmail and downloads known
 receipts for inspection; it does not run discovery.
@@ -575,12 +575,10 @@ body HTML. These can supply extraction inputs for dynamically rendered links.
 match. A script must end with `request` or `download`. Each flow produces one PDF.
 `allowed_hosts` accepts exact hosts or `*.example.com` for subdomains, and is
 checked for requests and redirects. Nonpublic addresses and nonstandard ports
-are blocked. A vendor with `legacy_rule` uses its top-level `allowed_hosts`.
-For inline `auto_detection.rules`, set `allowed_hosts` on each rule. Include
-the initial download host and any redirect hosts. An empty list blocks all
-downloads for that rule. HTTP PDF downloads use direct connections, request
-uncompressed responses, and apply `drive.max_file_size_mb` while streaming
-the response, including JSON wrappers.
+are blocked. Include the initial download host and any redirect hosts in
+`allowed_hosts`. HTTP PDF downloads use direct connections, request uncompressed
+responses, and apply `drive.max_file_size_mb` while streaming the response,
+including JSON wrappers.
 
 Discovery invokes `codex exec` to propose one validated action at a time using
 the same interpreter as runtime. It receives bounded page HTML, accessibility,

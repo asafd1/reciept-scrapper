@@ -12,7 +12,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 from requests import Response
 
-from config.config_schema import AppConfig, AutoDetectionRule
+from config.config_schema import AppConfig
 from config.loader import load_config
 from src.errors.handler import ErrorHandler
 from src.gmail.processor import EmailMessage, EmailProcessor
@@ -63,7 +63,7 @@ class VendorTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cfg = AppConfig.model_validate({"drive": {"base_folder_id": "test"},
-            "vendors": {"directory": self.temp.name}, "auto_detection": {"enabled": False},
+            "vendors": {"directory": self.temp.name},
             "notifications": {"send_notifications": False}})
         self.registry = VendorRegistry(self.temp.name)
 
@@ -101,58 +101,22 @@ class VendorTests(unittest.TestCase):
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
     @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
-    def test_inline_legacy_rule_requires_configured_hosts(self, dns, send):
-        self.cfg.auto_detection.enabled = True
-        rule = AutoDetectionRule(name="legacy", url_pattern=r'(https://[^\s"]+)')
-        self.cfg.auto_detection.rules = [rule]
+    def test_vendor_request_enforces_streaming_limit(self, dns, send):
+        self.registry.save(recipe())
         resolver = ReceiptResolver(self.cfg, Mock())
-        self.assertEqual(resolver.resolve(message(), dry_run=True), [])
-        dns.assert_not_called()
-        send.assert_not_called()
-
-        rule.allowed_hosts = ["receipts.example.com"]
-        send.return_value = http_response(chunks=[PDF])
-        self.assertEqual(resolver.resolve(message(), dry_run=True)[0]["data"], PDF)
-        self.assertEqual(send.call_args.args[0].url, "https://receipts.example.com/invoice/first")
-
-    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
-    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
-    def test_vendor_legacy_rule_uses_vendor_scope_and_streaming_limit(self, dns, send):
-        vendor = Vendor.model_validate({
-            "id": "example", "name": "Example", "match": {"senders": ["@example.com"]},
-            "allowed_hosts": ["api.example.com"],
-            "legacy_rule": {"name": "legacy", "url_pattern": r'(https://[^\s"]+)',
-                            "uuid_pattern": r"/invoice/(\w+)",
-                            "api_endpoint": "https://api.example.com/pdf/{UUID}",
-                            "headers": {"X-Receipt": "{UUID}"},
-                            "allowed_hosts": ["other.example.com"]},
-        })
-        self.registry.save(vendor)
-        resolver = ReceiptResolver(self.cfg, Mock())
-        redirect = http_response(302, {"Location": "https://other.example.com/pdf"})
-        send.return_value = redirect
-        self.assertEqual(resolver.resolve(message(), dry_run=True), [])
-        send.assert_called_once()
-        redirect.raw.stream.assert_not_called()
-        self.assertEqual(send.call_args.args[0].headers["X-Receipt"], "first")
-
-        send.reset_mock()
-        send.side_effect = [http_response(302, {"Location": "/result"}), http_response(chunks=[PDF])]
-        receipt = resolver.resolve(message(), dry_run=True)[0]
-        self.assertEqual(receipt["data"], PDF)
-        self.assertEqual(receipt["source_id"], "vendor:example")
-        self.assertEqual(send.call_args.args[0].url, "https://api.example.com/result")
+        read_past_limit = Mock()
 
         def chunks():
-            yield b"x" * (1024 * 1024)
+            for _ in range(16):
+                yield b"x" * 65536
             yield b"x"
-            self.fail("Read continued past the size limit")
+            read_past_limit()
 
         self.cfg.drive.max_file_size_mb = 1
-        send.reset_mock(side_effect=True)
         send.return_value = http_response(chunks=chunks())
         self.assertEqual(resolver.resolve(message(), dry_run=True), [])
         send.assert_called_once()
+        read_past_limit.assert_not_called()
         send.return_value.raw.close.assert_called_once()
 
     def test_new_discovery_requires_issuer_identity(self):
@@ -552,10 +516,8 @@ class NetworkTests(unittest.TestCase):
     @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
     def test_json_pdf_wrapper_supported(self, dns, send):
         wrapped = json.dumps({"pdf": "data:application/pdf;base64," + base64.b64encode(PDF).decode()}).encode()
-        for content_type, kwargs in (("application/json", {}), ("", {"expected_content_type": "application/pdf"})):
-            with self.subTest(content_type=content_type):
-                send.return_value = http_response(headers={"Content-Type": content_type}, chunks=[wrapped])
-                self.assertEqual(download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000, **kwargs), PDF)
+        send.return_value = http_response(headers={"Content-Type": "application/json"}, chunks=[wrapped])
+        self.assertEqual(download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000), PDF)
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
     @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)

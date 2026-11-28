@@ -63,8 +63,8 @@ def build_gmail_query(cfg: AppConfig, review: bool = False, date_parts: list[str
     if email.mark_as_processed and email.processed_label:
         parts.append(f"-label:{email.processed_label}")
 
-    # Require attachment only when custom extraction is disabled
-    if not (cfg.auto_detection.enabled or cfg.vendors.enabled or cfg.discovery.enabled):
+    # Vendor flows and discovery can resolve messages without attachments.
+    if not (cfg.vendors.enabled or cfg.discovery.enabled):
         parts.append("has:attachment")
 
     query = " ".join(parts)

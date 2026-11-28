@@ -3,7 +3,7 @@ Pydantic configuration models — loaded from config/config.yaml
 """
 from __future__ import annotations
 
-from typing import Annotated, Dict, List, Optional, Literal
+from typing import Annotated, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -79,34 +79,6 @@ class ProcessingConfig(BaseModel):
     duplicate_check: bool = True
 
 
-class AutoDetectionRule(BaseModel):
-    name: str
-    # Regex searched in the email body; capture group 1 is the value to process.
-    url_pattern: str
-    # Whether capture group 1 is Base64-encoded (decode before further processing).
-    url_is_base64: bool = False
-    # Regex to extract a UUID from the decoded / captured string.
-    uuid_pattern: Optional[str] = None
-    # Regex to extract the subdomain from the decoded / captured string.
-    # Used when api_endpoint contains the {SUBDOMAIN} placeholder.
-    subdomain_pattern: Optional[str] = None
-    # API endpoint template; {UUID} and {SUBDOMAIN} are replaced at runtime.
-    # When omitted the captured (or decoded) value is used directly as the PDF URL.
-    api_endpoint: Optional[str] = None
-    # Approved initial and redirect hosts for inline rules.
-    allowed_hosts: List[str] = Field(default_factory=list)
-    expected_content_type: str = "application/pdf"
-    headers: Dict[str, str] = Field(default_factory=dict)
-    timeout: int = 30
-    max_retries: int = 3
-    retry_delay: int = 2
-
-
-class AutoDetectionConfig(BaseModel):
-    enabled: bool = True
-    rules: List[AutoDetectionRule] = Field(default_factory=list)
-
-
 class LogFileConfig(BaseModel):
     enabled: bool = True
     path: str = "logs/receipt_scraper.log"
@@ -144,7 +116,6 @@ class AppConfig(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     error_handling: ErrorHandlingConfig = Field(default_factory=ErrorHandlingConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
-    auto_detection: AutoDetectionConfig = Field(default_factory=AutoDetectionConfig)
     vendors: VendorsConfig = Field(default_factory=VendorsConfig)
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)

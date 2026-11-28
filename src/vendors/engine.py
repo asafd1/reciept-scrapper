@@ -11,7 +11,6 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from urllib.parse import urlsplit, urljoin
 
-from src.extractors.custom import _try_rule
 from .network import check_url, decode_pdf, download_pdf, download_script, validate_pdf
 from .schema import Step, Vendor
 
@@ -243,15 +242,6 @@ class VendorEngine:
 
     def run(self, vendor: Vendor, message) -> list[dict]:
         maximum = self.cfg.drive.max_file_size_mb * 1024 * 1024
-        if vendor.legacy_rule:
-            result = _try_rule(message, message.get_body(), vendor.legacy_rule, vendor.allowed_hosts, maximum)
-            if not result:
-                raise ValueError(f"Vendor flow failed: {vendor.id}")
-            for receipt in result:
-                validate_pdf(receipt["data"], maximum)
-                receipt.update(name=self._filename(vendor, message), custom_extracted=True)
-                self._metadata(receipt, vendor, {})
-            return result
         data = None
         with FlowSession(message, vendor.allowed_hosts, vendor.timeout, maximum, self.cfg.discovery.headless) as session:
             for step in vendor.steps:

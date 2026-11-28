@@ -38,10 +38,7 @@ def check_url(url: str, allowed_hosts: list[str]) -> str:
     return url
 
 
-def download_pdf(
-    url: str, headers: dict, allowed_hosts: list[str], timeout: int, max_bytes: int,
-    *, expected_content_type: str | None = None,
-) -> bytes:
+def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int, max_bytes: int) -> bytes:
     # Redirect targets must pass the same checks as the initial URL.
     with _ManualRedirectSession() as session:
         session.trust_env = False
@@ -59,8 +56,6 @@ def download_pdf(
                     headers = {key: value for key, value in headers.items() if key.lower() not in stripped}
                     continue
                 response.raise_for_status()
-                if expected_content_type is not None and response.status_code != 200:
-                    raise ValueError(f"Receipt HTTP status: {response.status_code}")
                 if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
                     raise ValueError("Unexpected compressed receipt response")
                 chunks, size = [], 0
@@ -70,8 +65,7 @@ def download_pdf(
                         raise ValueError("Receipt exceeds configured size limit")
                     chunks.append(chunk)
                 data = b"".join(chunks)
-                return decode_pdf(data, response.headers.get("Content-Type", ""), max_bytes,
-                                  expected_content_type=expected_content_type)
+                return decode_pdf(data, response.headers.get("Content-Type", ""), max_bytes)
         raise ValueError("Too many receipt redirects")
 
 
@@ -95,22 +89,17 @@ def download_script(url: str, allowed_hosts: list[str], timeout: int, max_bytes=
         raise ValueError("Too many script redirects")
 
 
-def decode_pdf(data: bytes, content_type: str, max_bytes: int, *, expected_content_type: str | None = None) -> bytes:
+def decode_pdf(data: bytes, content_type: str, max_bytes: int) -> bytes:
     # Existing vendors sometimes wrap PDFs in JSON data URLs.
-    legacy = expected_content_type is not None
-    raw_match = legacy and expected_content_type in content_type
-    if not raw_match and ("json" in content_type or (legacy and not content_type and data.startswith(b"{"))):
+    if "json" in content_type:
         import base64
         import json
         payload = json.loads(data)
-        prefix = "data:" if legacy else "data:application/pdf;base64,"
         if isinstance(payload, dict):
             for value in payload.values():
-                if isinstance(value, str) and value.startswith(prefix) and "," in value:
-                    data = base64.b64decode(value.split(",", 1)[1], validate=not legacy)
+                if isinstance(value, str) and value.startswith("data:application/pdf;base64,"):
+                    data = base64.b64decode(value.split(",", 1)[1], validate=True)
                     break
-    elif legacy and content_type and not raw_match:
-        raise ValueError("Unexpected receipt content type")
     return validate_pdf(data, max_bytes)
 
 

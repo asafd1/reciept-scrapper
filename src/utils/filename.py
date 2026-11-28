@@ -88,21 +88,3 @@ def generate_filename(
     except Exception:
         logger.exception("Error generating filename, falling back to original")
         return original_filename
-
-
-def generate_filename_for_custom_extraction(
-    date: datetime,
-    rule_name: str,
-    identifier: str,
-) -> str:
-    """
-    Build filename for custom-extracted files.
-    Port of generateFilenameForCustomExtraction() in AttachmentHandler.gs.
-    """
-    try:
-        sanitized_name = re.sub(r"[^a-zA-Z0-9-]", "-", rule_name).lower()
-        sanitized_name = re.sub(r"-+", "-", sanitized_name).strip("-")
-        return f"{date.year}-{date.strftime('%m')}-{date.strftime('%d')}-{sanitized_name}-{identifier}.pdf"
-    except Exception:
-        logger.exception("Error generating custom extraction filename")
-        return f"custom-extraction-{int(datetime.now().timestamp())}.pdf"

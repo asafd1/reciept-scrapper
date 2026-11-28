@@ -5,8 +5,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from config.config_schema import AutoDetectionRule
-
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -82,7 +80,6 @@ class Vendor(StrictModel):
     match: Match
     allowed_hosts: list[str] = Field(default_factory=list)
     steps: list[Step] = Field(default_factory=list, max_length=50)
-    legacy_rule: AutoDetectionRule | None = None
     timeout: int = Field(default=30, ge=1, le=120)
 
     @model_validator(mode="after")
@@ -90,8 +87,6 @@ class Vendor(StrictModel):
         for domain in self.identity_domains:
             if not re.fullmatch(r'(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}', domain):
                 raise ValueError('Invalid identity domain')
-        if self.steps and self.legacy_rule:
-            raise ValueError("Specify steps or legacy_rule, exclusively")
         if self.steps:
             if not self.allowed_hosts:
                 raise ValueError("Scripted flows require allowed_hosts")

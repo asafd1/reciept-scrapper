@@ -290,8 +290,6 @@ def validate_config(config: str) -> None:
         click.echo(f"  Included senders: {len(cfg.email.include_senders)} configured")
         click.echo(f"  Excluded senders: {len(cfg.email.exclude_senders)} configured")
         click.echo(f"  Keywords       : {len(cfg.email.subject_keywords)} configured")
-        click.echo(f"  Auto-detection : {cfg.auto_detection.enabled} "
-                   f"({len(cfg.auto_detection.rules)} rule(s))")
         click.echo(f"  Vendor flows   : {len(registry.vendors)} in {cfg.vendors.directory}")
     except Exception as exc:
         click.echo(f"Invalid configuration: {exc}", err=True)

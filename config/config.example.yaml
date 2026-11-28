@@ -120,11 +120,6 @@ discovery:
   timeout: 30
   headless: true
 
-# Each inline rule needs allowed_hosts for the download and any redirects.
-auto_detection:
-  enabled: true
-  rules: []
-
 # Logging
 logging:
   level: "INFO"
