@@ -7,8 +7,9 @@ import logging
 import os
 import re
 from collections import deque
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urljoin
 
 from .network import check_url, decode_pdf, download_pdf, download_script, validate_pdf
@@ -24,6 +25,8 @@ class FlowSession(AbstractContextManager):
         self.values = {"body": html.unescape(message.get_body()), "subject": message.get_subject(), "page_url": ""}
         self.allowed_hosts, self.timeout, self.max_bytes, self.headless = allowed_hosts, timeout, max_bytes, headless
         self.playwright = self.browser = self.context = self.page = None
+        self._browser_cleanup = ExitStack()
+        self._oversized_downloads = set()
         self._blocked_hosts = set()
         self._console_errors = deque(maxlen=20)
         self._network = deque(maxlen=40)
@@ -33,12 +36,7 @@ class FlowSession(AbstractContextManager):
         self._script_findings = {}
 
     def __exit__(self, *args):
-        try:
-            if self.browser:
-                self.browser.close()
-        finally:
-            if self.playwright:
-                self.playwright.stop()
+        self._browser_cleanup.close()
 
     def _open_browser(self):
         if self.page:
@@ -57,13 +55,43 @@ class FlowSession(AbstractContextManager):
         finally:
             if use_local:
                 os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
-        self.browser = self.playwright.chromium.launch(headless=self.headless)
+        self._browser_cleanup.callback(self.playwright.stop)
+        downloads_path = self._browser_cleanup.enter_context(TemporaryDirectory())
+        self.browser = self.playwright.chromium.launch(headless=self.headless, downloads_path=downloads_path)
+        self._browser_cleanup.callback(self.browser.close)
         self.context = self.browser.new_context(accept_downloads=True, service_workers="block")
+        self._watch_download_sizes(downloads_path)
         self.context.set_default_timeout(self.timeout * 1000)
         self.context.route("**/*", self._route)
         self.page = self.context.new_page()
         self.context.on("page", self._new_page)
         self._attach_diagnostics(self.page)
+
+    def _watch_download_sizes(self, downloads_path):
+        from playwright.sync_api import Error as PlaywrightError
+
+        cdp = self.browser.new_browser_cdp_session()
+        # This browser has one non-default context, created above.
+        context_id, = cdp.send("Target.getBrowserContexts")["browserContextIds"]
+
+        def cancel_oversized(event):
+            guid = event["guid"]
+            if (event["state"] != "inProgress" or guid in self._oversized_downloads
+                    or max(event["totalBytes"], event["receivedBytes"]) <= self.max_bytes):
+                return
+            self._oversized_downloads.add(guid)
+            try:
+                cdp.send("Browser.cancelDownload", {"guid": guid, "browserContextId": context_id})
+            except PlaywrightError:
+                # Fast downloads can finish before the cancellation arrives.
+                logger.debug("Browser download cancellation failed", exc_info=True)
+
+        cdp.on("Browser.downloadProgress", cancel_oversized)
+        # Keep Playwright's GUID filenames so download.path() still resolves.
+        cdp.send("Browser.setDownloadBehavior", {
+            "behavior": "allowAndName", "browserContextId": context_id,
+            "downloadPath": downloads_path, "eventsEnabled": True,
+        })
 
     def _new_page(self, page):
         self.page = page
@@ -187,11 +215,14 @@ class FlowSession(AbstractContextManager):
             elif step.action == "wait_for":
                 self.page.locator(step.selector).wait_for(state="visible")
             elif step.action == "download":
+                self._oversized_downloads.clear()
                 with self.page.expect_download() as event:
                     self.page.locator(step.selector).click()
                 download = event.value
                 failure = download.failure()
                 if failure:
+                    if failure == "canceled" and self._oversized_downloads:
+                        raise ValueError("Receipt exceeds configured size limit")
                     raise ValueError("Browser download failed")
                 path = Path(download.path())
                 if path.stat().st_size > self.max_bytes:

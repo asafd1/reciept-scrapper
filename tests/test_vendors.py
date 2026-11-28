@@ -539,6 +539,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_headless_navigation_observation_and_download(self):
         session = self.session()
+        session.max_bytes = len(PDF)
         def fixture(route):
             if route.request.url.endswith("/receipt.pdf"):
                 route.fulfill(status=200, content_type="application/pdf", body=PDF,
@@ -555,6 +556,42 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(session._render("{page_url}"), session.page.url)
         session.execute(Step(action="wait_for", selector="#receipt"))
         self.assertEqual(session.execute(Step(action="download", selector="#receipt")), PDF)
+
+    def test_oversized_download_is_canceled_before_response_finishes(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Event, Thread
+
+        release_response = Event()
+        response_finished = Event()
+
+        class ReceiptHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", 'attachment; filename="receipt.pdf"')
+                self.end_headers()
+                self.wfile.write(PDF + b" " * (256 * 1024))
+                release_response.wait(8)
+                response_finished.set()
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), ReceiptHandler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                session = self.session()
+                session.max_bytes = 64 * 1024
+                session.page.set_content(f'<a id="receipt" href="http://127.0.0.1:{server.server_port}/">PDF</a>')
+                with patch("src.vendors.engine.check_url", side_effect=lambda url, hosts: url):
+                    with self.assertRaisesRegex(ValueError, "exceeds configured size limit"):
+                        session.execute(Step(action="download", selector="#receipt"))
+                self.assertFalse(response_finished.is_set())
+            finally:
+                release_response.set()
+                server.shutdown()
+                thread.join()
 
     def test_browser_route_blocks_unapproved_requests(self):
         session = self.session()
