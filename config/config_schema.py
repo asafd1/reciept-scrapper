@@ -93,6 +93,8 @@ class AutoDetectionRule(BaseModel):
     # API endpoint template; {UUID} and {SUBDOMAIN} are replaced at runtime.
     # When omitted the captured (or decoded) value is used directly as the PDF URL.
     api_endpoint: Optional[str] = None
+    # Approved initial and redirect hosts for inline rules.
+    allowed_hosts: List[str] = Field(default_factory=list)
     expected_content_type: str = "application/pdf"
     headers: Dict[str, str] = Field(default_factory=dict)
     timeout: int = 30

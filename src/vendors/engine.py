@@ -244,7 +244,7 @@ class VendorEngine:
     def run(self, vendor: Vendor, message) -> list[dict]:
         maximum = self.cfg.drive.max_file_size_mb * 1024 * 1024
         if vendor.legacy_rule:
-            result = _try_rule(message, message.get_body(), vendor.legacy_rule)
+            result = _try_rule(message, message.get_body(), vendor.legacy_rule, vendor.allowed_hosts, maximum)
             if not result:
                 raise ValueError(f"Vendor flow failed: {vendor.id}")
             for receipt in result:

@@ -120,7 +120,7 @@ discovery:
   timeout: 30
   headless: true
 
-# Kept for compatibility with older inline rules.
+# Each inline rule needs allowed_hosts for the download and any redirects.
 auto_detection:
   enabled: true
   rules: []

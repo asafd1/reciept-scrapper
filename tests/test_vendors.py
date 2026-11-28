@@ -10,8 +10,9 @@ from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 from pydantic import ValidationError
+from requests import Response
 
-from config.config_schema import AppConfig
+from config.config_schema import AppConfig, AutoDetectionRule
 from config.loader import load_config
 from src.errors.handler import ErrorHandler
 from src.gmail.processor import EmailMessage, EmailProcessor
@@ -27,6 +28,17 @@ from src.vendors.service import DiscoveryRequired, ReceiptResolver
 
 
 PDF = b"%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n%%EOF"
+PUBLIC_DNS = [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+
+def http_response(status=200, headers=None, chunks=()):
+    response = Response()
+    response.status_code = status
+    response.headers.update(headers or {})
+    response.raw = Mock()
+    response.raw._original_response = None
+    response.raw.stream.return_value = iter(chunks)
+    return response
 
 
 def message(identifier="m1", sender="Receipts <billing@example.com>", token="first"):
@@ -86,6 +98,62 @@ class VendorTests(unittest.TestCase):
         self.assertTrue(download.call_args_list[1].args[0].endswith("/second"))
         self.assertNotEqual(first[0]["name"], second[0]["name"])
         self.assertNotIn("first", first[0]["name"])
+
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
+    def test_inline_legacy_rule_requires_configured_hosts(self, dns, send):
+        self.cfg.auto_detection.enabled = True
+        rule = AutoDetectionRule(name="legacy", url_pattern=r'(https://[^\s"]+)')
+        self.cfg.auto_detection.rules = [rule]
+        resolver = ReceiptResolver(self.cfg, Mock())
+        self.assertEqual(resolver.resolve(message(), dry_run=True), [])
+        dns.assert_not_called()
+        send.assert_not_called()
+
+        rule.allowed_hosts = ["receipts.example.com"]
+        send.return_value = http_response(chunks=[PDF])
+        self.assertEqual(resolver.resolve(message(), dry_run=True)[0]["data"], PDF)
+        self.assertEqual(send.call_args.args[0].url, "https://receipts.example.com/invoice/first")
+
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
+    def test_vendor_legacy_rule_uses_vendor_scope_and_streaming_limit(self, dns, send):
+        vendor = Vendor.model_validate({
+            "id": "example", "name": "Example", "match": {"senders": ["@example.com"]},
+            "allowed_hosts": ["api.example.com"],
+            "legacy_rule": {"name": "legacy", "url_pattern": r'(https://[^\s"]+)',
+                            "uuid_pattern": r"/invoice/(\w+)",
+                            "api_endpoint": "https://api.example.com/pdf/{UUID}",
+                            "headers": {"X-Receipt": "{UUID}"},
+                            "allowed_hosts": ["other.example.com"]},
+        })
+        self.registry.save(vendor)
+        resolver = ReceiptResolver(self.cfg, Mock())
+        redirect = http_response(302, {"Location": "https://other.example.com/pdf"})
+        send.return_value = redirect
+        self.assertEqual(resolver.resolve(message(), dry_run=True), [])
+        send.assert_called_once()
+        redirect.raw.stream.assert_not_called()
+        self.assertEqual(send.call_args.args[0].headers["X-Receipt"], "first")
+
+        send.reset_mock()
+        send.side_effect = [http_response(302, {"Location": "/result"}), http_response(chunks=[PDF])]
+        receipt = resolver.resolve(message(), dry_run=True)[0]
+        self.assertEqual(receipt["data"], PDF)
+        self.assertEqual(receipt["source_id"], "vendor:example")
+        self.assertEqual(send.call_args.args[0].url, "https://api.example.com/result")
+
+        def chunks():
+            yield b"x" * (1024 * 1024)
+            yield b"x"
+            self.fail("Read continued past the size limit")
+
+        self.cfg.drive.max_file_size_mb = 1
+        send.reset_mock(side_effect=True)
+        send.return_value = http_response(chunks=chunks())
+        self.assertEqual(resolver.resolve(message(), dry_run=True), [])
+        send.assert_called_once()
+        send.return_value.raw.close.assert_called_once()
 
     def test_new_discovery_requires_issuer_identity(self):
         with self.assertRaisesRegex(ValueError, "vendor ID and display name"):
@@ -272,16 +340,11 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(list(Path(self.temp.name).glob("*.yaml")), [])
 
     def test_direct_request_redirect_prompts_and_retries_for_replay(self):
-        redirect = Mock(is_redirect=True, headers={"Location": "https://pdf.example.net/receipt"})
-        pdf = Mock(is_redirect=False, headers={"Content-Type": "application/pdf"})
-        pdf.iter_content.return_value = [PDF]
-        for response in (redirect, pdf):
-            response.__enter__ = Mock(return_value=response)
-            response.__exit__ = Mock(return_value=False)
+        redirect = http_response(302, {"Location": "https://pdf.example.net/receipt"})
         approve = Mock(return_value=True)
-        with patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]), \
-             patch("src.vendors.network.requests.Session") as factory:
-            factory.return_value.__enter__.return_value.get.side_effect = [redirect, redirect, pdf, redirect, pdf]
+        with patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS), \
+             patch("src.vendors.network.requests.adapters.HTTPAdapter.send") as send:
+            send.side_effect = [redirect, redirect, http_response(chunks=[PDF]), redirect, http_response(chunks=[PDF])]
             vendor, files, path = VendorLearner(self.cfg, self.registry, self.planner()).learn(
                 message(), vendor_id="example", vendor_name="Example", approve_host=approve)
         approve.assert_called_once_with(unittest.mock.ANY, "pdf.example.net")
@@ -290,9 +353,7 @@ class VendorTests(unittest.TestCase):
         self.assertTrue(path.exists())
 
     def test_direct_request_denial_never_contacts_new_host_or_saves(self):
-        redirect = Mock(is_redirect=True, headers={"Location": "https://pdf.example.net/receipt"})
-        redirect.__enter__ = Mock(return_value=redirect)
-        redirect.__exit__ = Mock(return_value=False)
+        redirect = http_response(302, {"Location": "https://pdf.example.net/receipt"})
         planner = Mock()
         planner.next_step.side_effect = [
             {"step": {"action": "extract", "pattern": r'(https://[^"\s]+)'}},
@@ -301,16 +362,14 @@ class VendorTests(unittest.TestCase):
             {"stop": "No safe flow"},
         ]
         approve = Mock(return_value=False)
-        with patch("src.vendors.network.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]), \
-             patch("src.vendors.network.requests.Session") as factory:
-            get = factory.return_value.__enter__.return_value.get
-            get.return_value = redirect
+        with patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS), \
+             patch("src.vendors.network.requests.adapters.HTTPAdapter.send", return_value=redirect) as send:
             with self.assertRaises(ValueError):
                 VendorLearner(self.cfg, self.registry, planner).learn(
                     message(), vendor_id="example", vendor_name="Example", approve_host=approve)
         approve.assert_called_once()
-        self.assertEqual(get.call_count, 2)
-        self.assertTrue(all(call.args[0].startswith("https://receipts.example.com/") for call in get.call_args_list))
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(all(call.args[0].url.startswith("https://receipts.example.com/") for call in send.call_args_list))
         self.assertFalse(list(Path(self.temp.name).glob("*.yaml")))
 
     def test_unobserved_and_private_hosts_cannot_be_approved(self):
@@ -478,26 +537,34 @@ class NetworkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_pdf(data, len(PDF) + 1)
 
-    def test_redirect_is_checked_before_second_request(self):
-        response = Mock(is_redirect=True, headers={"Location": "https://localhost/private"})
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        with patch("src.vendors.network.requests.Session") as session, patch(
-            "src.vendors.network.check_url", side_effect=[None, ValueError("blocked redirect")]
-        ):
-            session.return_value.__enter__.return_value.get.return_value = response
-            with self.assertRaisesRegex(ValueError, "blocked redirect"):
-                download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000)
-            self.assertEqual(session.return_value.__enter__.return_value.get.call_count, 1)
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    @patch("src.vendors.network.socket.getaddrinfo", side_effect=[PUBLIC_DNS, [(2, 1, 6, "", ("127.0.0.1", 443))]])
+    def test_redirect_is_checked_before_second_request(self, dns, send):
+        response = http_response(302, {"Location": "https://pdf.example.com/result"})
+        send.return_value = response
+        with self.assertRaisesRegex(ValueError, "Non-public"):
+            download_pdf("https://example.com/a", {}, ["example.com", "pdf.example.com"], 1, 1000)
+        send.assert_called_once()
+        response.raw.stream.assert_not_called()
+        response.raw.close.assert_called_once()
 
-    def test_json_pdf_wrapper_supported(self):
-        response = Mock(is_redirect=False, headers={"Content-Type": "application/json"})
-        response.iter_content.return_value = [json.dumps({"pdf": "data:application/pdf;base64," + base64.b64encode(PDF).decode()}).encode()]
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        with patch("src.vendors.network.requests.Session") as session, patch("src.vendors.network.check_url"):
-            session.return_value.__enter__.return_value.get.return_value = response
-            self.assertEqual(download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000), PDF)
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
+    def test_json_pdf_wrapper_supported(self, dns, send):
+        wrapped = json.dumps({"pdf": "data:application/pdf;base64," + base64.b64encode(PDF).decode()}).encode()
+        for content_type, kwargs in (("application/json", {}), ("", {"expected_content_type": "application/pdf"})):
+            with self.subTest(content_type=content_type):
+                send.return_value = http_response(headers={"Content-Type": content_type}, chunks=[wrapped])
+                self.assertEqual(download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000, **kwargs), PDF)
+
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    @patch("src.vendors.network.socket.getaddrinfo", return_value=PUBLIC_DNS)
+    def test_compressed_receipt_is_rejected_without_reading_body(self, dns, send):
+        send.return_value = http_response(headers={"Content-Encoding": "gzip"})
+        with self.assertRaisesRegex(ValueError, "compressed"):
+            download_pdf("https://example.com/a", {}, ["example.com"], 1, 1000)
+        self.assertEqual(send.call_args.args[0].headers["Accept-Encoding"], "identity")
+        send.return_value.raw.stream.assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("RUN_BROWSER_TESTS") == "1", "Set RUN_BROWSER_TESTS=1 to run headless Chromium fixtures")

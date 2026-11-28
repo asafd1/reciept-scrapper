@@ -575,8 +575,12 @@ body HTML. These can supply extraction inputs for dynamically rendered links.
 match. A script must end with `request` or `download`. Each flow produces one PDF.
 `allowed_hosts` accepts exact hosts or `*.example.com` for subdomains, and is
 checked for requests and redirects. Nonpublic addresses and nonstandard ports
-are blocked. For legacy compatibility a vendor may specify `legacy_rule` instead
-of steps; old inline `auto_detection.rules` are also supported.
+are blocked. A vendor with `legacy_rule` uses its top-level `allowed_hosts`.
+For inline `auto_detection.rules`, set `allowed_hosts` on each rule. Include
+the initial download host and any redirect hosts. An empty list blocks all
+downloads for that rule. HTTP PDF downloads use direct connections, request
+uncompressed responses, and apply `drive.max_file_size_mb` while streaming
+the response, including JSON wrappers.
 
 Discovery invokes `codex exec` to propose one validated action at a time using
 the same interpreter as runtime. It receives bounded page HTML, accessibility,
