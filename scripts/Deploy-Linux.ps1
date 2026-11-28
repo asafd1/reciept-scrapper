@@ -33,7 +33,7 @@ try {
     Push-Location $root
     try {
         $vendors = @(Get-ChildItem -LiteralPath 'config/vendors' -Filter '*.yaml' -File | ForEach-Object { "config/vendors/$($_.Name)" })
-        & tar --exclude=__pycache__ --exclude='*.pyc' -cf $archive src config/__init__.py config/loader.py config/config_schema.py @required @vendors requirements.txt deploy/systemd scripts/Setup-Linux.sh scripts/Setup-BillDashboard.sh scripts/receiptctl.sh
+        & tar --exclude=__pycache__ --exclude='*.pyc' -cf $archive src config/__init__.py config/loader.py config/config_schema.py @required @vendors requirements.txt deploy/systemd scripts/Setup-Linux.sh scripts/receiptctl.sh
         if ($LASTEXITCODE -ne 0) { throw 'Could not create deployment archive' }
     } finally { Pop-Location }
     & ssh @sshArgs $destination 'id -nG | grep -qw receipt-scraper'
