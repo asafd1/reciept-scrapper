@@ -32,15 +32,28 @@ class _BrowserProxyHandler(BaseRequestHandler):
             except ValueError:
                 self._reply(2)
                 return
+            replied = False
             try:
                 validate_target(host, port, self.server.allowed_hosts)
+                prefix = b""
+                if self.server.require_https:
+                    # SOCKS has no URL scheme, and Chromium can follow redirects
+                    # without invoking its route handler. Wait for a TLS hello
+                    # before dialing, including when HTTP targets port 443.
+                    self._reply(0)
+                    replied = True
+                    prefix = self._read_tls_hello_prefix()
                 upstream = connect_public(host, port, timeout)
             except (ValueError, OSError):
                 self.server.on_blocked(host)
-                self._reply(2)
+                if not replied:
+                    self._reply(2)
                 return
             with upstream:
-                self._reply(0)
+                if replied:
+                    upstream.sendall(prefix)
+                else:
+                    self._reply(0)
                 self._relay(upstream, timeout)
         except (EOFError, OSError):
             return
@@ -65,6 +78,16 @@ class _BrowserProxyHandler(BaseRequestHandler):
         # The client only needs the status. There is no listening peer socket.
         self.request.sendall(bytes((5, status, 0, 1, 0, 0, 0, 0, 0, 0)))
 
+    def _read_tls_hello_prefix(self):
+        record_type, major, minor, length_high, length_low = header = self._read(5)
+        if (record_type != 22 or major != 3 or minor > 3
+                or not 1 <= (length_high << 8 | length_low) <= 16384):
+            raise ValueError("Browser proxy requires TLS")
+        handshake_type = self._read(1)
+        if handshake_type != b"\x01":  # ClientHello
+            raise ValueError("Browser proxy requires a TLS ClientHello")
+        return header + handshake_type
+
     def _relay(self, upstream, timeout):
         peers = {self.request: upstream, upstream: self.request}
         readers = set(peers)
@@ -87,11 +110,12 @@ class _BrowserProxy(ThreadingTCPServer):
 
 
 @contextmanager
-def browser_proxy(allowed_hosts: list[str], timeout: int, on_blocked):
+def browser_proxy(allowed_hosts: list[str], timeout: int, on_blocked, *, require_https: bool = False):
     with _BrowserProxy(("127.0.0.1", 0), _BrowserProxyHandler) as server:
         server.allowed_hosts = allowed_hosts
         server.timeout = timeout
         server.on_blocked = on_blocked
+        server.require_https = require_https
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         thread.start()
         try:

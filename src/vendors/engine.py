@@ -23,9 +23,13 @@ logger = logging.getLogger(__name__)
 class FlowSession(AbstractContextManager):
     """The same interpreter is used during learning and deterministic replay."""
 
-    def __init__(self, message, allowed_hosts: list[str], timeout=30, max_bytes=25 * 1024 * 1024, headless=True):
+    def __init__(
+        self, message, allowed_hosts: list[str], timeout=30, max_bytes=25 * 1024 * 1024, headless=True,
+        *, require_https=False,
+    ):
         self.values = {"body": html.unescape(message.get_body()), "subject": message.get_subject(), "page_url": ""}
         self.allowed_hosts, self.timeout, self.max_bytes, self.headless = allowed_hosts, timeout, max_bytes, headless
+        self.require_https = require_https
         self.playwright = self.browser = self.context = self.page = None
         self._browser_cleanup = ExitStack()
         self._oversized_downloads = set()
@@ -61,7 +65,8 @@ class FlowSession(AbstractContextManager):
         self._browser_cleanup.callback(self.playwright.stop)
         downloads_path = self._browser_cleanup.enter_context(TemporaryDirectory())
         proxy = self._browser_cleanup.enter_context(
-            browser_proxy(self.allowed_hosts, self.timeout, self._report_blocked_host)
+            browser_proxy(self.allowed_hosts, self.timeout, self._report_blocked_host,
+                          require_https=self.require_https)
         )
         self.browser = self.playwright.chromium.launch(
             headless=self.headless, downloads_path=downloads_path,
@@ -149,7 +154,8 @@ class FlowSession(AbstractContextManager):
         if url not in self._scripts:
             if len(self._scripts) >= 4:
                 raise ValueError("Script inspection budget exhausted")
-            self._scripts[url] = download_script(url, self.allowed_hosts, self.timeout)
+            self._scripts[url] = download_script(url, self.allowed_hosts, self.timeout,
+                                                 require_https=self.require_https)
         text = self._scripts[url]
         lowered = text.lower()
         self._discover_hosts(text)
@@ -170,7 +176,7 @@ class FlowSession(AbstractContextManager):
 
     def _route(self, route):
         try:
-            validate_url(route.request.url, self.allowed_hosts)
+            validate_url(route.request.url, self.allowed_hosts, require_https=self.require_https)
         except ValueError:
             self._report_blocked_host(urlsplit(route.request.url).hostname or "unknown")
             route.abort()
@@ -218,11 +224,12 @@ class FlowSession(AbstractContextManager):
             if self.context:
                 # Use browser cookies for vendors whose download requires a session.
                 return self._browser_request(url, headers)
-            return download_pdf(url, headers, self.allowed_hosts, self.timeout, self.max_bytes)
+            return download_pdf(url, headers, self.allowed_hosts, self.timeout, self.max_bytes,
+                                require_https=self.require_https)
         else:
             self._open_browser()
             if step.action == "navigate":
-                url = validate_url(self._render(step.value), self.allowed_hosts)
+                url = validate_url(self._render(step.value), self.allowed_hosts, require_https=self.require_https)
                 self.page.goto(url, wait_until="domcontentloaded")
             elif step.action == "click":
                 self.page.locator(step.selector).click()
@@ -247,7 +254,7 @@ class FlowSession(AbstractContextManager):
 
     def _browser_request(self, url: str, headers: dict) -> bytes:
         for _ in range(6):
-            validate_url(url, self.allowed_hosts)
+            validate_url(url, self.allowed_hosts, require_https=self.require_https)
             response = self.context.request.get(url, headers=headers, timeout=self.timeout * 1000, max_redirects=0)
             try:
                 if 300 <= response.status < 400:
@@ -288,7 +295,8 @@ class VendorEngine:
     def run(self, vendor: Vendor, message) -> list[dict]:
         maximum = self.cfg.drive.max_file_size_mb * 1024 * 1024
         data = None
-        with FlowSession(message, vendor.allowed_hosts, vendor.timeout, maximum, self.cfg.discovery.headless) as session:
+        with FlowSession(message, vendor.allowed_hosts, vendor.timeout, maximum, self.cfg.discovery.headless,
+                         require_https=self.cfg.vendors.require_https) as session:
             for step in vendor.steps:
                 data = session.execute(step)
             values = dict(session.values)

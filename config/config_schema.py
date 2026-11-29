@@ -95,6 +95,7 @@ class LoggingConfig(BaseModel):
 class VendorsConfig(BaseModel):
     enabled: bool = True
     directory: str = "vendors"  # Relative to the application config file.
+    require_https: bool = False
 
 
 class DiscoveryConfig(BaseModel):

@@ -4,9 +4,11 @@ import base64
 import json
 import os
 import socket
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
@@ -20,6 +22,7 @@ from src.gmail.processor import EmailMessage, EmailProcessor
 from src.gmail.query_builder import build_gmail_query
 from src.main import _approve_discovery, _review_vendor_identity, _run, cli
 from src.receipts import prepare_receipt
+from src.vendors.browser_proxy import browser_proxy
 from src.vendors.discovery import VendorLearner, discovery_hosts
 from src.vendors.engine import FlowSession, VendorEngine
 from src.vendors.network import check_url, download_pdf, download_script, validate_pdf
@@ -99,6 +102,21 @@ class VendorTests(unittest.TestCase):
         self.assertTrue(download.call_args_list[1].args[0].endswith("/second"))
         self.assertNotEqual(first[0]["name"], second[0]["name"])
         self.assertNotIn("first", first[0]["name"])
+
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    def test_vendor_https_setting_blocks_initial_http_and_downgrade(self, send):
+        self.cfg.vendors.require_https = True
+        engine = VendorEngine(self.cfg)
+        vendor = recipe()
+        vendor.steps[-1].value = "http://receipts.example.com/receipt"
+        with self.assertRaisesRegex(ValueError, "HTTP is blocked"):
+            engine.run(vendor, message())
+        send.assert_not_called()
+
+        send.return_value = http_response(302, {"Location": vendor.steps[-1].value})
+        with self.assertRaisesRegex(ValueError, "HTTP is blocked"):
+            engine.run(recipe(), message())
+        send.assert_called_once()
 
     @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
     def test_vendor_request_enforces_streaming_limit(self, send):
@@ -464,6 +482,62 @@ class VendorTests(unittest.TestCase):
 
 
 class NetworkTests(unittest.TestCase):
+    @patch("src.vendors.network.requests.adapters.HTTPAdapter.send")
+    def test_https_only_script_inspection_blocks_http_redirect(self, send):
+        send.return_value = http_response(302, {"Location": "http://example.com:443/app.js"})
+        with self.assertRaisesRegex(ValueError, "HTTP is blocked"):
+            download_script("https://example.com/app.js", ["example.com"], 1, require_https=True)
+        send.assert_called_once()
+
+    def test_https_only_browser_blocks_http_urls_and_api_redirects(self):
+        with FlowSession(message(), ["receipts.example.com"], require_https=True) as session:
+            route = Mock()
+            route.request.url = "http://receipts.example.com:443/receipt"
+            session._route(route)
+            route.abort.assert_called_once()
+            route.continue_.assert_not_called()
+
+            session.context = Mock()
+            response = session.context.request.get.return_value
+            response.status = 302
+            response.headers = {"location": route.request.url}
+            with self.assertRaisesRegex(ValueError, "HTTP is blocked"):
+                session.execute(Step(action="request", value="https://receipts.example.com/receipt"))
+            session.context.request.get.assert_called_once()
+            response.dispose.assert_called_once()
+
+    def test_https_only_proxy_requires_tls_before_dialing(self):
+        host = "receipts.example.com"
+        request = b"\x05\x01\x00\x03" + bytes((len(host),)) + host.encode("ascii") + b"\x01\xbb"
+        blocked = Mock()
+        upstream, peer = socket.socketpair()
+        peer.settimeout(2)
+        with upstream, peer, browser_proxy([host], 2, blocked, require_https=True) as proxy, \
+             patch("src.vendors.browser_proxy.connect_public", return_value=upstream) as connect:
+            proxy_address = urlsplit(proxy)
+            outgoing = ssl.MemoryBIO()
+            tls = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=host)
+            with self.assertRaises(ssl.SSLWantReadError):
+                tls.do_handshake()
+            hello = outgoing.read()
+
+            for payload in (b"GET / HTTP/1.1\r\n\r\n", hello):
+                with socket.create_connection((proxy_address.hostname, proxy_address.port), 2) as client, \
+                     client.makefile("rb") as reader:
+                    client.sendall(b"\x05\x01\x00")
+                    self.assertEqual(reader.read(2), b"\x05\x00")
+                    client.sendall(request)
+                    self.assertEqual(reader.read(10)[:2], b"\x05\x00")
+                    client.sendall(payload)
+                    if payload == hello:
+                        with peer.makefile("rb") as forwarded:
+                            self.assertEqual(forwarded.read(len(hello)), hello)
+                    else:
+                        self.assertEqual(reader.read(1), b"")
+                        connect.assert_not_called()
+            connect.assert_called_once_with(host, 443, 2)
+            blocked.assert_called_once_with(host)
+
     def test_script_size_and_redirect_scope_are_bounded(self):
         response = http_response(chunks=[b"abcd", b"efgh"])
         with patch("src.vendors.network.requests.adapters.HTTPAdapter.send", return_value=response):
@@ -538,8 +612,8 @@ class NetworkTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("RUN_BROWSER_TESTS") == "1", "Set RUN_BROWSER_TESTS=1 to run headless Chromium fixtures")
 class BrowserTests(unittest.TestCase):
-    def session(self):
-        session = FlowSession(message(), ["receipts.example.com"], timeout=5)
+    def session(self, *, require_https=False):
+        session = FlowSession(message(), ["receipts.example.com"], timeout=5, require_https=require_https)
         self.addCleanup(session.__exit__, None, None, None)
         session._open_browser()
         return session
@@ -611,6 +685,23 @@ class BrowserTests(unittest.TestCase):
         session._route(route)
         route.abort.assert_called_once()
         route.continue_.assert_not_called()
+
+    def test_https_only_proxy_blocks_a_native_chromium_redirect(self):
+        from playwright.sync_api import Error as PlaywrightError
+
+        session = self.session(require_https=True)
+        # Let Chromium follow the redirect without the URL-level route guard
+        # so this exercises enforcement at the proxy.
+        session.context.unroute("**/*")
+        start = "https://receipts.example.com/start"
+        session.page.route(start, lambda route: route.fulfill(
+            status=302, headers={"Location": "http://receipts.example.com:443/receipt"}
+        ))
+        with patch("src.vendors.browser_proxy.connect_public") as dial:
+            with self.assertRaisesRegex(PlaywrightError, "ERR_EMPTY_RESPONSE|ERR_CONNECTION_RESET"):
+                session.execute(Step(action="navigate", value=start))
+            dial.assert_not_called()
+        self.assertIn("receipts.example.com", session.observe()["blocked_hosts"])
 
     def test_browser_and_cookie_aware_request_validate_redirect_connections(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

@@ -580,6 +580,10 @@ are blocked. Include the initial download host and any redirect hosts in
 responses, and apply `drive.max_file_size_mb` while streaming the response,
 including JSON wrappers.
 
+Set `vendors.require_https: true` in `config/config.yaml` to block HTTP during
+vendor recipe execution and discovery. This covers downloads, browser traffic,
+script inspection, and redirects. The setting defaults to `false`.
+
 Discovery invokes `codex exec` to propose one validated action at a time using
 the same interpreter as runtime. It receives bounded page HTML, accessibility,
 console errors, response statuses, failed requests, script URLs and blocked hosts.

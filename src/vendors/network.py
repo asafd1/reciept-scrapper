@@ -65,11 +65,13 @@ class _ManualRedirectSession(requests.Session):
         return None
 
 
-def validate_url(url: str, allowed_hosts: list[str]) -> str:
+def validate_url(url: str, allowed_hosts: list[str], *, require_https: bool = False) -> str:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if parts.scheme not in {"http", "https"} or not host or parts.username is not None:
         raise ValueError("Only HTTP(S) URLs without embedded credentials are allowed")
+    if require_https and parts.scheme != "https":
+        raise ValueError("HTTP is blocked by vendors.require_https")
     port = parts.port
     if port is None:
         port = 443 if parts.scheme == "https" else 80
@@ -135,7 +137,9 @@ def connect_public(host: str, port: int, timeout: float, socket_options=()) -> s
     raise last_error
 
 
-def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int, max_bytes: int) -> bytes:
+def download_pdf(
+    url: str, headers: dict, allowed_hosts: list[str], timeout: int, max_bytes: int, *, require_https: bool = False,
+) -> bytes:
     # Redirect targets must pass the same checks as the initial URL.
     with _ManualRedirectSession() as session:
         headers = {key: value for key, value in headers.items() if key.lower() not in {"host", "accept-encoding"}}
@@ -143,7 +147,7 @@ def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int
         headers["Accept-Encoding"] = "identity"
         for _ in range(6):
             request = session.prepare_request(requests.Request("GET", url, headers=headers))
-            validate_url(request.url, allowed_hosts)
+            validate_url(request.url, allowed_hosts, require_https=require_https)
             with session.send(request, timeout=timeout, allow_redirects=False, stream=True) as response:
                 if response.is_redirect:
                     url = urljoin(request.url, response.headers["Location"])
@@ -165,12 +169,14 @@ def download_pdf(url: str, headers: dict, allowed_hosts: list[str], timeout: int
         raise ValueError("Too many receipt redirects")
 
 
-def download_script(url: str, allowed_hosts: list[str], timeout: int, max_bytes=4 * 1024 * 1024) -> str:
+def download_script(
+    url: str, allowed_hosts: list[str], timeout: int, max_bytes=4 * 1024 * 1024, *, require_https: bool = False,
+) -> str:
     """Read observed public app code as data, with bounded redirects and size."""
     with _ManualRedirectSession() as session:
         for _ in range(6):
             request = session.prepare_request(requests.Request("GET", url))
-            validate_url(request.url, allowed_hosts)
+            validate_url(request.url, allowed_hosts, require_https=require_https)
             with session.send(request, timeout=timeout, allow_redirects=False, stream=True) as response:
                 if response.is_redirect:
                     url = urljoin(request.url, response.headers["Location"])

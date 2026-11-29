@@ -108,6 +108,7 @@ processing:
 vendors:
   enabled: true
   directory: vendors
+  require_https: false  # Set true to block HTTP in vendor recipes and discovery.
 
 # Discovery always requires approval during process.
 discovery:

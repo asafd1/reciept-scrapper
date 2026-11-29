@@ -105,12 +105,14 @@ class VendorLearner:
         candidate = None
         recovered = False
         denied_hosts = set()
-        with FlowSession(message, hosts, self.cfg.discovery.timeout, maximum, self.cfg.discovery.headless) as session:
+        with FlowSession(message, hosts, self.cfg.discovery.timeout, maximum, self.cfg.discovery.headless,
+                         require_https=self.cfg.vendors.require_https) as session:
             for attempt in range(1, self.cfg.discovery.max_steps + 1):
                 context = {
                     "task": "Find and download this email's receipt, creating a reusable vendor recipe",
                     "email": {"sender": sender, "subject": message.get_subject(), "body": session.values["body"][:24000]},
-                    "approved_hosts": hosts, "step_schema": Step.model_json_schema(),
+                    "approved_hosts": hosts, "require_https": self.cfg.vendors.require_https,
+                    "step_schema": Step.model_json_schema(),
                     "existing_vendor": existing.model_dump(exclude_none=True) if existing else None,
                     "successful_steps": [s.model_dump(exclude_none=True) for s in steps],
                     "history": history, "observation": session.observe(),
