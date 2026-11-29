@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from time import monotonic
 from uuid import UUID
 
 CREDENTIAL_TARGET = "receipt-scraper/bws/local"
@@ -22,6 +24,25 @@ ENDPOINTS = {
     "us": ("https://api.bitwarden.com", "https://identity.bitwarden.com"),
     "eu": ("https://api.bitwarden.eu", "https://identity.bitwarden.eu"),
 }
+_LOGIN_ERROR_HINTS = (
+    ("credential rejected", ("invalid_client", "invalid_grant", "invalid client credentials")),
+    ("token expired", ("token has expired", "token is expired", "token expired")),
+    ("token revoked", ("token has been revoked", "token was revoked", "token revoked")),
+    ("invalid token", ("invalid access token", "invalid token format", "failed to parse auth token",
+                       "access token isn't associated with an organization")),
+    ("DNS lookup failed", ("dns error", "name resolution", "no such host is known")),
+    ("TLS error", ("certificate", "tls handshake", "ssl error")),
+    ("request timed out", ("timed out", "timeout")),
+    ("proxy error", ("proxy error", "proxy connect", "unsuccessful tunnel")),
+    ("connection failed", ("error sending request", "connection refused", "connection reset",
+                           "network unreachable", "host unreachable", "connect error")),
+    ("SDK reported a decryption error", ("decrypt",)),
+    ("could not decode identity response", ("error parsing identity response", "error decoding response body")),
+)
+_LOGIN_HTTP_STATUS = re.compile(
+    r"\b(?:http(?: status(?: code)?)?|status(?: code)?|response status)"
+    r"(?: (?:of|client error|server error))*[\s:(]+([45][0-9]{2})\b"
+)
 
 
 class ConnectionCheckError(Exception):
@@ -111,10 +132,12 @@ def _open_project(config_path: Path, account=None):
 
 def _login(region, account):
     token = _read_token(account)
+    api_url, identity_url = ENDPOINTS[region]
+    started = monotonic()
+    stage = "SDK initialization"
     try:
         from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
 
-        api_url, identity_url = ENDPOINTS[region]
         client = BitwardenClient(client_settings_from_dict({
             "apiUrl": api_url,
             "identityUrl": identity_url,
@@ -122,11 +145,30 @@ def _login(region, account):
             "userAgent": "receipt-scraper-local",
         }))
         # None deliberately disables persistent authentication state files.
+        stage = "identity login"
         login = client.auth().login_access_token(token, None)
         if not login.success or not login.data or not login.data.authenticated:
-            raise ValueError
-    except Exception:
-        raise ConnectionCheckError("BWS authentication failed. Check token expiry, region, and network access.") from None
+            raise ValueError(getattr(login, "error_message", None) or "login response was not authenticated")
+    except Exception as exc:
+        # The SDK can include server response bodies in exceptions. Emit only
+        # fixed descriptions and an HTTP status recognized in the SDK message.
+        message = str(exc).lower()
+        hint = next((label for label, markers in _LOGIN_ERROR_HINTS
+                     if any(marker in message for marker in markers)), None)
+        status = _LOGIN_HTTP_STATUS.search(message)
+        if hint is None:
+            if stage == "SDK initialization":
+                hint = "SDK import failed" if isinstance(exc, ImportError) else "SDK setup failed"
+            elif message == "login response was not authenticated":
+                hint = "SDK reported an unauthenticated response"
+            else:
+                hint = "unclassified SDK error"
+        status_detail = f", HTTP {status[1]}" if status else ""
+        elapsed_ms = (monotonic() - started) * 1000
+        raise ConnectionCheckError(
+            f"BWS authentication failed during {stage} ({hint}{status_detail}, "
+            f"region={region}, account={account}, endpoint={identity_url}, elapsed={elapsed_ms:.0f} ms)."
+        ) from None
     finally:
         token = None
     return client

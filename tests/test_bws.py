@@ -172,11 +172,42 @@ class BwsConnectionTests(unittest.TestCase):
         with self.assertRaises(ConnectionCheckError) as raised:
             check_connection(self.config)
         self.assertNotIn("sensitive-response", str(raised.exception))
+        self.assertIn("unclassified SDK error", str(raised.exception))
         self.client.projects().get.assert_not_called()
+
+    def test_authentication_diagnostics_preserve_only_expected_details(self):
+        for sdk_message, expected in (
+            ('HTTP status client error (401 Unauthorized): {"error":"invalid_client"}',
+             "credential rejected, HTTP 401"),
+            ("error sending request for url: dns error", "DNS lookup failed"),
+            ("error sending request for url: invalid peer certificate", "TLS error"),
+            ("HTTP status server error (503 Service Unavailable)", "HTTP 503"),
+            ("The decryption operation failed", "SDK reported a decryption error"),
+        ):
+            with self.subTest(expected=expected):
+                self.client.auth().login_access_token.side_effect = RuntimeError(
+                    f"{sdk_message}\nsensitive-response fake-token")
+                with self.assertRaises(ConnectionCheckError) as raised:
+                    check_connection(self.config)
+                diagnostic = str(raised.exception)
+                self.assertIn("during identity login", diagnostic)
+                self.assertIn(expected, diagnostic)
+                self.assertIn("region=us, account=runtime", diagnostic)
+                self.assertIn("endpoint=https://identity.bitwarden.com", diagnostic)
+                self.assertRegex(diagnostic, r"elapsed=\d+ ms")
+                self.assertNotIn("sensitive-response", diagnostic)
+                self.assertNotIn("fake-token", diagnostic)
+
+    def test_authentication_diagnostics_distinguish_sdk_setup(self):
+        self.sdk.BitwardenClient.side_effect = RuntimeError("sensitive-response")
+        with self.assertRaisesRegex(ConnectionCheckError, "during SDK initialization \\(SDK setup failed") as raised:
+            check_connection(self.config)
+        self.assertNotIn("sensitive-response", str(raised.exception))
+        self.client.auth().login_access_token.assert_not_called()
 
     def test_unsuccessful_login_stops_project_access(self):
         self.client.auth().login_access_token.return_value.success = False
-        with self.assertRaises(ConnectionCheckError):
+        with self.assertRaisesRegex(ConnectionCheckError, "SDK reported an unauthenticated response"):
             check_connection(self.config)
         self.client.projects().get.assert_not_called()
 
