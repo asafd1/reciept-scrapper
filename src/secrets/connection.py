@@ -25,6 +25,8 @@ ENDPOINTS = {
     "eu": ("https://api.bitwarden.eu", "https://identity.bitwarden.eu"),
 }
 _LOGIN_ERROR_HINTS = (
+    ("stored access token is missing its decryption-key separator",
+     ("doesn't contain a decryption key",)),
     ("credential rejected", ("invalid_client", "invalid_grant", "invalid client credentials")),
     ("token expired", ("token has expired", "token is expired", "token expired")),
     ("token revoked", ("token has been revoked", "token was revoked", "token revoked")),
@@ -90,15 +92,31 @@ def _read_token(account: str = CREDENTIAL_ACCOUNT) -> str:
             raise ConnectionCheckError("Linux BWS runtime credential is missing or inaccessible.") from None
     if sys.platform != "win32":
         raise ConnectionCheckError("This setup requires Windows Credential Manager.")
+    stage = "backend setup"
     try:
         # Instantiate the Windows backend directly; ignore alternate configured backends.
         from keyring.backends.Windows import WinVaultKeyring
 
         target = {"runtime": CREDENTIAL_TARGET, "candidate": CANDIDATE_TARGET,
                   "provisioning": PROVISIONING_TARGET}[account]
-        token = WinVaultKeyring().get_password(target, account)
-    except Exception:
-        raise ConnectionCheckError("Could not read Windows Credential Manager under this Windows account.") from None
+        backend = WinVaultKeyring()
+        stage = "credential read"
+        token = backend.get_password(target, account)
+    except Exception as exc:
+        # An exception from the credential backend can include credential data.
+        code = getattr(exc, "winerror", None)
+        guidance = ""
+        if type(code) is int:
+            detail = f"Win32 error {code}"
+        elif isinstance(exc, ModuleNotFoundError):
+            detail = f"missing Python module {exc.name or 'unknown'}, Python: {sys.executable}"
+            guidance = r" Run from the repo with .\.venv\Scripts\python.exe."
+        else:
+            detail = type(exc).__name__
+        raise ConnectionCheckError(
+            f"Could not read Windows Credential Manager under this Windows account "
+            f"({stage}, {detail}).{guidance}"
+        ) from None
     if not token:
         if account == "provisioning":
             raise ConnectionCheckError("Temporary BWS provisioning token is missing. Follow the Google renewal steps in README.md, then run scripts/Set-BwsCredential.ps1 -Provisioning.")

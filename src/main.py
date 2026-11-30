@@ -89,9 +89,7 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
         click.echo("Google authorization could not be refreshed. Run: python -m src.main authorize-google", err=True)
         sys.exit(1)
     except (FileNotFoundError, ConnectionCheckError) as exc:
-        from src.secrets.rotation import recorded_expiry, rotation_command
-        expiry = recorded_expiry()
-        diagnostic = f"Error: {exc} Recorded expiry: {expiry.isoformat() if expiry else 'unavailable'}. Run: {rotation_command()}"
+        diagnostic = f"Error: {exc}"
         click.echo(diagnostic, err=True)
         logging.getLogger(__name__).error(diagnostic)
         if not dry_run and not ErrorHandler(cfg).send_notification(ConnectionCheckError(diagnostic)):
@@ -162,9 +160,7 @@ def _process_unattended(config, dry_run, limit, verbose):
             phase = "bill import"
             bill_sync_failed = _check_recurring_bills(client.drive, cfg, Path(bill_data_dir), handler)
     except ConnectionCheckError as exc:
-        from src.secrets.rotation import recorded_expiry, rotation_command
-        expiry = recorded_expiry()
-        diagnostic = f"{exc} Recorded expiry: {expiry.isoformat() if expiry else 'unavailable'}. Run: {rotation_command()}"
+        diagnostic = str(exc)
         logging.getLogger(__name__).error("%s", diagnostic)
         click.echo(diagnostic, err=True)
         if handler is not None:

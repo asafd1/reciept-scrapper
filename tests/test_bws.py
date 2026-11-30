@@ -84,6 +84,30 @@ class BwsConnectionTests(unittest.TestCase):
             unittest.mock.call(PROVISIONING_TARGET, "provisioning"),
         ])
 
+    def test_credential_read_error_preserves_win32_code_without_backend_message(self):
+        error = OSError("sensitive-response")
+        error.winerror = 1312
+        backend = MagicMock()
+        backend.get_password.side_effect = error
+        windows_module = SimpleNamespace(WinVaultKeyring=MagicMock(return_value=backend))
+        self.token_patch.stop()
+        with patch("src.secrets.connection.sys.platform", "win32"), patch.dict(
+                "sys.modules", {"keyring.backends.Windows": windows_module}):
+            with self.assertRaisesRegex(ConnectionCheckError, "credential read, Win32 error 1312") as raised:
+                _read_token()
+        self.assertNotIn("sensitive-response", str(raised.exception))
+
+    def test_missing_windows_credential_dependency_identifies_module_and_python(self):
+        self.token_patch.stop()
+        with patch("src.secrets.connection.sys.platform", "win32"), patch(
+                "src.secrets.connection.sys.executable", "example-python.exe"), patch.dict(
+                "sys.modules", {"keyring.backends.Windows": None}):
+            with self.assertRaises(ConnectionCheckError) as raised:
+                _read_token()
+        self.assertIn("missing Python module keyring.backends.Windows", str(raised.exception))
+        self.assertIn("Python: example-python.exe", str(raised.exception))
+        self.assertIn(r".\.venv\Scripts\python.exe", str(raised.exception))
+
     def writer_response(self, value='{"refresh_token":"old-fake"}', project_id=PROJECT):
         return SimpleNamespace(success=True, data=SimpleNamespace(
             id=OTHER_PROJECT, key="OPENAI_API_KEY", organization_id=OTHER_PROJECT,
@@ -177,6 +201,7 @@ class BwsConnectionTests(unittest.TestCase):
 
     def test_authentication_diagnostics_preserve_only_expected_details(self):
         for sdk_message, expected in (
+            ("Doesn't contain a decryption key", "stored access token is missing its decryption-key separator"),
             ('HTTP status client error (401 Unauthorized): {"error":"invalid_client"}',
              "credential rejected, HTTP 401"),
             ("error sending request for url: dns error", "DNS lookup failed"),

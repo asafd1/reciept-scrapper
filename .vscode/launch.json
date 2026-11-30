@@ -7,6 +7,9 @@
             "request": "launch",
             "module": "src.main",
             "args": ["process", "--dry-run", "--verbose"],
+            "windows": {
+                "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe"
+            },
             "env": {
                 "PYTHONPATH": "${workspaceFolder}"
             },

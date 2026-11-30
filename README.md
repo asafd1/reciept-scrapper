@@ -402,9 +402,9 @@ domain prevents its subdomains from appearing in review; add an approved subdoma
 to the whitelist directly. Matching messages still need a PDF attachment or vendor flow.
 
 ```powershell
-python -m src.main process                     # Prompt on unknown/broken vendors
-python -m src.main process --no-discovery      # Leave unresolved vendors for later
-python -m src.main process --dry-run           # Report without uploads or discovery
+.\.venv\Scripts\python.exe -m src.main process                # Prompt on unknown/broken vendors
+.\.venv\Scripts\python.exe -m src.main process --no-discovery # Leave unresolved vendors for later
+.\.venv\Scripts\python.exe -m src.main process --dry-run      # Report without uploads or discovery
 ```
 
 The regular run handles up to 50 matching threads by default. For unknown or broken
