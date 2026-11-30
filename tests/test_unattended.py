@@ -38,7 +38,8 @@ class UnattendedTests(unittest.TestCase):
         self.assertEqual(handler.failed, 0)
         processor.mark_message_as_processed.assert_not_called()
         body = handler._unattended_body(False)
-        self.assertIn('python -m src.main process', body)
+        self.assertIn('Unresolved: 2', body)
+        self.assertNotIn('abc123', body)
         self.assertNotIn('secret exception', body)
         self.assertNotIn('private body marker', body)
 

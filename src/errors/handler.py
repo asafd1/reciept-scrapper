@@ -21,6 +21,7 @@ from src.secrets.connection import ConnectionCheckError, get_secret
 logger = logging.getLogger(__name__)
 _TELEGRAM_TOKEN_PATTERN = r"[0-9]+:[A-Za-z0-9_-]+"
 _TELEGRAM_MESSAGE_LIMIT = 4096
+_DISCOVERY_COMMAND = "python -m src.main process"
 
 
 def _redact_telegram_token(record: logging.LogRecord) -> bool:
@@ -195,9 +196,6 @@ class ErrorHandler:
             lines.append(f"Stopped during {phase}.")
         if critical_error or self.failed:
             lines.append("An operational failure occurred; inspect service logs.")
-        for message_id, sender, *_ in self.unresolved:
-            lines.append(f"Unresolved message {message_id} ({sender}): vendor flow requires review")
-            lines.append("  python -m src.main process")
         lines.extend(self.warnings)
         lines.extend(self._identity_alert_lines())
         return "\n".join(lines)
@@ -252,7 +250,7 @@ class ErrorHandler:
             for sender, subject, received, vendor, filename, file_id in self.saved:
                 lines.append(f"  {sender} | {subject} | {received} | {vendor or '?'} | {filename}: https://drive.google.com/file/d/{file_id}/view")
         if self.unresolved:
-            lines.append("\nDiscovery needed:")
+            lines.extend(("\n\nDiscovery Needed", f"Run `{_DISCOVERY_COMMAND}` once."))
             for message_id, sender, subject, received in self.unresolved:
                 lines.append(f"  {sender} | {subject} | {received} | {message_id}")
         return "\n".join(lines)
@@ -267,12 +265,17 @@ class ErrorHandler:
             '<h1 style="margin:0 0 6px;font-size:22px;color:#172554">Receipt Scraper</h1>',
             '<p style="margin:0 0 20px;color:#64748b;font-size:14px">Processing summary</p>',
         ]
+        warning_lines = {line.strip() for warning in self.warnings for line in warning.splitlines()}
         for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("=== Receipt Scraper") or line == "---":
                 continue
             safe_line = html.escape(line)
-            if line.startswith("Gmail date filters:"):
+            if line in warning_lines:
+                result.append(f'<p style="margin:12px 0;padding:12px;background:#fff4ce;'
+                              f'border-left:4px solid #b45309;color:#78350f;font-size:14px;'
+                              f'line-height:1.5;overflow-wrap:anywhere"><strong>{safe_line}</strong></p>')
+            elif line.startswith("Gmail date filters:"):
                 label, value = safe_line.split(":", 1)
                 result.append(f'<p style="padding:12px;background:#eff6ff;border-radius:6px;'
                               f'font-size:14px;line-height:1.5"><strong>{label}:</strong>{value}</p>')
@@ -282,9 +285,11 @@ class ErrorHandler:
                 result.append(f'<p style="margin:6px 0;font-size:14px;line-height:1.5;'
                               f'overflow-wrap:anywhere">{safe_line}</p>')
 
-        def table(title, headers, rows):
-            result.append(f'<h2 style="margin:24px 0 10px;font-size:17px;color:#172554">{title}</h2>'
-                          '<div style="overflow-x:auto"><table cellpadding="0" cellspacing="0" '
+        def table(title, headers, rows, intro=""):
+            result.append(f'<h2 style="margin:24px 0 10px;font-size:17px;color:#172554">{title}</h2>')
+            if intro:
+                result.append(f'<p style="margin:0 0 12px;font-size:14px;line-height:1.5">{intro}</p>')
+            result.append('<div style="overflow-x:auto"><table cellpadding="0" cellspacing="0" '
                           'style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr>')
             result.extend(f'<th style="padding:10px;border-bottom:2px solid #cbd5e1;'
                           f'background:#f8fafc">{html.escape(h)}</th>' for h in headers)
@@ -304,7 +309,8 @@ class ErrorHandler:
         if self.unresolved:
             rows = [[html.escape(str(v)) for v in (sender, subject, received, message_id)]
                     for message_id, sender, subject, received in self.unresolved]
-            table("Discovery needed", ("Sender", "Subject", "Received date", "Message ID"), rows)
+            table("Discovery Needed", ("Sender", "Subject", "Received date", "Message ID"), rows,
+                  intro=f"Run <code>{_DISCOVERY_COMMAND}</code> once.")
         result.append("</div></body></html>")
         return "".join(result)
 

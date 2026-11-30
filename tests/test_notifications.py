@@ -96,6 +96,22 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("Duplicates: 2", body)
         self.assertIn("Failed: 2", body)
 
+    def test_unattended_email_lists_discovery_once_and_highlights_warnings(self):
+        self.handler.unresolved = [("msg1", "A", "First invoice", "date"),
+                                   ("msg2", "B", "Second invoice", "date")]
+        self.handler.warnings = ["Warning: could not read <bill>.pdf"]
+        self.handler.send_notification(unattended=True)
+        payload = self.http.call_args.kwargs["json"]
+        command = "python -m src.main process"
+        for body in (payload["text"], payload["html"]):
+            for value in ("msg1", "msg2", command):
+                self.assertEqual(body.count(value), 1)
+            self.assertLess(body.index("Discovery Needed"), body.index(command))
+            self.assertLess(body.index(command), body.index("msg1"))
+        self.assertIn("Warning: could not read <bill>.pdf", payload["text"])
+        self.assertRegex(payload["html"],
+                         r'<p style="[^"]*background:#fff4ce[^"]*"><strong>Warning: could not read &lt;bill&gt;\.pdf</strong>')
+
     def test_empty_tables_are_omitted(self):
         self.handler.date_parts = []
         self.handler.send_notification()
