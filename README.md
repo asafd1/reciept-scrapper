@@ -389,14 +389,16 @@ characters. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessag
 ### Processing commands
 
 The Gmail search uses the configured subject keywords and label filters. Only
-addresses or domains in `email.include_senders` are processed; an included
-subdomain or address takes precedence over an excluded parent domain. Explicitly included
-labels provide an alternative to the general subject and label filters, but still
-require an approved sender.
+addresses or domains in `email.include_senders` are processed. A blacklist entry
+blocks its domain, including addresses explicitly allowed at that domain. An
+explicit inclusion on a narrower subdomain still applies. Explicitly included labels
+provide an alternative to the general subject and label filters and still require an
+approved sender.
 
 Interactive manual runs search separately for unknown senders and offer to include,
 exclude, or skip each sender domain. Decisions are saved to the selected configuration,
 including during dry runs. Newly included messages are processed in that run.
+Declining discovery offers to add the sender's domain to `email.exclude_senders`.
 Unattended and noninteractive runs process approved senders only. An excluded parent
 domain prevents its subdomains from appearing in review; add an approved subdomain
 to the whitelist directly. Matching messages still need a PDF attachment or vendor flow.

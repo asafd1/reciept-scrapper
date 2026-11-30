@@ -27,6 +27,7 @@ from src.gmail.client import GmailClient
 from src.secrets.connection import ConnectionCheckError
 from google.auth.exceptions import RefreshError
 from src.gmail.processor import EmailProcessor, EmailMessage
+from src.gmail.query_builder import approved_sender_rules, sender_is_approved, sender_matches
 from src.extractors.attachment import extract_attachments
 from src.storage.drive import DriveStorage
 from src.errors.handler import ErrorHandler
@@ -35,7 +36,7 @@ from src.receipts import prepare_receipt
 from src.utils.date_utils import build_date_range_query
 from src.vendors.registry import VendorRegistry, format_vendor_yaml, matching_flow
 from src.vendors.schema import Match, Vendor
-from src.vendors.service import DiscoveryRequired, ReceiptResolver
+from src.vendors.service import DiscoveryDeclined, DiscoveryRequired, ReceiptResolver
 
 
 
@@ -347,7 +348,7 @@ def test_gmail(config: str, verbose: bool) -> None:
 # Core workflow
 # ---------------------------------------------------------------------------
 
-def _approve_discovery(message, vendor, hosts) -> bool:
+def _approve_discovery(message, vendor, hosts) -> bool | None:
     if vendor:
         click.echo(f"Known vendor: {vendor.display_name or vendor.name} ({vendor.id})")
         if matching_flow(vendor, message) is None:
@@ -362,7 +363,7 @@ def _approve_discovery(message, vendor, hosts) -> bool:
     click.echo("A config is saved only after a fresh replay downloads a valid PDF.")
     if not sys.stdin.isatty():
         click.echo("Discovery requires an interactive terminal; run python -m src.main process interactively.")
-        return False
+        return None
     return click.confirm("Approve discovery for this message?", default=True)
 
 
@@ -445,9 +446,28 @@ def learn_vendor(config_path, message_id, vendor_id, verbose):
     _show_message(message, 1)
     try:
         resolver.discover(message, vendor)
+    except DiscoveryDeclined:
+        try:
+            _offer_sender_blacklist(message.get_from(), config_path, cfg)
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(f"Could not save the sender blacklist: {exc}") from None
+        click.echo("Skipped: discovery declined")
+        return
     except DiscoveryRequired as exc:
         raise click.ClickException(str(exc)) from None
     click.echo("Vendor discovery completed and replay verified.")
+
+
+def _offer_sender_blacklist(sender, config_path, cfg):
+    address = parseaddr(sender)[1].strip().casefold()
+    if "@" not in address:
+        return
+    domain = address.rsplit("@", 1)[1]
+    if domain and click.confirm(f"Add sender domain {domain} to the blacklist?", default=False):
+        save_sender_decision(config_path, "exclude_senders", domain)
+        if domain not in cfg.email.exclude_senders:
+            cfg.email.exclude_senders.append(domain)
+        click.echo(f"Added {domain} to the sender blacklist.")
 
 
 def _review_sender(sender, decisions, config_path, cfg):
@@ -521,6 +541,10 @@ def _run(
                     _show_message(message, message_number)
                 subject = message.get_subject()
                 sender = message.get_from()
+                if sender_matches(sender, cfg.email.exclude_senders) and not sender_is_approved(sender, approved_sender_rules(cfg.email)):
+                    if not unattended:
+                        click.echo("Skipped: sender excluded")
+                    continue
                 if message.id in candidate_ids:
                     choice = _review_sender(sender, sender_decisions, config_path, cfg)
                     if choice != "include":
@@ -604,6 +628,16 @@ def _run(
                     if not unattended and message_saved and message_complete and not dry_run:
                         processor.mark_message_as_processed(message.id)
 
+                except DiscoveryDeclined:
+                    result = "Skipped: discovery declined"
+                    error_handler.record_skipped("Discovery declined")
+                    if not dry_run and config_path:
+                        try:
+                            _offer_sender_blacklist(sender, config_path, cfg)
+                        except (OSError, ValueError) as exc:
+                            result = "Failed: could not save the sender blacklist"
+                            error_handler.record_failure("Saving sender blacklist", exc)
+                    continue
                 except DiscoveryRequired as exc:
                     if not unattended:
                         click.echo(str(exc), err=True)

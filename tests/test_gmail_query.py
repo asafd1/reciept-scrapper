@@ -1,8 +1,7 @@
 ﻿import unittest
 
 from config.config_schema import AppConfig
-from src.gmail.query_builder import build_gmail_query
-from src.gmail.processor import sender_matches
+from src.gmail.query_builder import approved_sender_rules, build_gmail_query, sender_is_approved, sender_matches
 
 
 class GmailQueryTests(unittest.TestCase):
@@ -30,6 +29,18 @@ class GmailQueryTests(unittest.TestCase):
     def test_empty_whitelist_cannot_search_all_mail(self):
         cfg = self.config({"time_range": {"enabled": False}})
         self.assertIn('__no_approved_sender__', build_gmail_query(cfg))
+
+    def test_blacklisted_domain_blocks_approved_addresses_at_that_domain(self):
+        cfg = self.config({"include_senders": ["example.com", "a@blocked.example.com", "trusted.blocked.example.com"],
+                           "exclude_senders": ["blocked.example.com"]})
+        query = build_gmail_query(cfg)
+        self.assertIn('(from:"example.com" -from:"blocked.example.com")', query)
+        self.assertNotIn('from:"a@blocked.example.com"', query)
+        self.assertIn('-from:"blocked.example.com"', build_gmail_query(cfg, review=True))
+        rules = approved_sender_rules(cfg.email)
+        self.assertFalse(sender_is_approved("a@blocked.example.com", rules))
+        self.assertTrue(sender_is_approved("a@trusted.blocked.example.com", rules))
+        self.assertTrue(sender_is_approved("a@example.com", rules))
 
 
 if __name__ == "__main__":

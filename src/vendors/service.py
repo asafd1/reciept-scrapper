@@ -10,7 +10,11 @@ logger = logging.getLogger(__name__)
 
 
 class DiscoveryRequired(RuntimeError):
-    """Stop the run without labeling the unresolved thread."""
+    """Discovery did not produce an approved recipe for the message."""
+
+
+class DiscoveryDeclined(DiscoveryRequired):
+    """The user explicitly declined discovery for this message."""
 
 
 class ReceiptResolver:
@@ -40,8 +44,11 @@ class ReceiptResolver:
             if flow is not None and flow is not vendor:
                 vendor = vendor_with_flow(vendor, flow)
         hosts = discovery_hosts(message, vendor)
-        if not self.approve(message, vendor, hosts):
-            raise DiscoveryRequired(f"Discovery declined for message {message.id}; no config changed")
+        approved = self.approve(message, vendor, hosts)
+        if approved is False:
+            raise DiscoveryDeclined("Discovery declined")
+        if not approved:
+            raise DiscoveryRequired("Interactive discovery approval is required")
         if not self.vendor_identity and not (vendor and self.review_amendment):
             raise DiscoveryRequired("Interactive vendor approval is required")
         try:
@@ -71,5 +78,7 @@ class ReceiptResolver:
             raise DiscoveryRequired(f"Message {message.id} needs vendor discovery. Run python -m src.main process interactively.")
         try:
             return self.discover(message, vendor)
+        except DiscoveryRequired:
+            raise
         except Exception as exc:
             raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc

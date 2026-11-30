@@ -22,7 +22,7 @@ email:
     - 'iec.co.il'
     - 'bezeq.co.il'
 
-  # Senders omitted from manual review; explicit inclusions take precedence.
+  # Blocked senders. Explicit inclusions on narrower subdomains still apply.
   exclude_senders:
     - "quora.com"
     - "reddit.com"

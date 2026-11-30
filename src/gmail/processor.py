@@ -9,35 +9,15 @@ import logging
 from datetime import datetime, timezone
 from email import message_from_bytes
 from email.header import decode_header
-from email.utils import parseaddr
 from typing import Any
 
 from googleapiclient.errors import HttpError
 
 from config.config_schema import AppConfig
 from src.gmail.client import GmailClient
-from src.gmail.query_builder import build_gmail_query
+from src.gmail.query_builder import approved_sender_rules, build_gmail_query, sender_is_approved, sender_matches
 
 logger = logging.getLogger(__name__)
-
-
-def sender_matches(sender: str, rules: list[str]) -> bool:
-    address = parseaddr(sender)[1].casefold()
-    if "@" not in address:
-        return False
-    domain = address.rsplit("@", 1)[1]
-    for raw in rules:
-        rule = raw.strip().casefold()
-        if rule.startswith("@"):
-            rule = rule[1:]
-        if not rule:
-            continue
-        if "@" in rule:
-            if address == rule:
-                return True
-        elif domain == rule or domain.endswith("." + rule):
-            return True
-    return False
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +127,8 @@ class EmailProcessor:
         Search individual messages, then group the matches by thread.
         The limit bounds matching messages, and thus also bounds threads.
         """
-        if not review and not self.cfg.email.include_senders:
+        approved = approved_sender_rules(self.cfg.email)
+        if not review and not approved:
             return []
         query = build_gmail_query(self.cfg, review=review, date_parts=self.date_parts)
         logger.info("Gmail query: %s", query)
@@ -180,7 +161,7 @@ class EmailProcessor:
                 if review:
                     if sender_matches(message.get_from(), included + self.cfg.email.exclude_senders):
                         continue
-                elif not sender_matches(message.get_from(), included):
+                elif not sender_is_approved(message.get_from(), approved):
                     continue
                 group = threads.setdefault(message.thread_id, {"thread_id": message.thread_id, "messages": []})
                 group["messages"].append(message)

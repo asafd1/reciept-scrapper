@@ -28,7 +28,7 @@ from src.vendors.engine import FlowSession, VendorEngine
 from src.vendors.network import check_url, download_pdf, download_script, validate_pdf
 from src.vendors.registry import VendorRegistry
 from src.vendors.schema import Step, Vendor
-from src.vendors.service import DiscoveryRequired, ReceiptResolver
+from src.vendors.service import DiscoveryDeclined, DiscoveryRequired, ReceiptResolver
 
 
 PDF = b"%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n%%EOF"
@@ -423,10 +423,41 @@ class VendorTests(unittest.TestCase):
     def test_declined_discovery_stops_before_ai_or_browser(self):
         approve = Mock(return_value=False)
         with patch("src.vendors.service.VendorLearner") as learner:
-            with self.assertRaises(DiscoveryRequired):
+            with self.assertRaises(DiscoveryDeclined):
                 ReceiptResolver(self.cfg, approve).resolve(message())
         approve.assert_called_once()
         learner.assert_not_called()
+
+    def test_discovery_decline_offers_to_blacklist_the_sender_domain(self):
+        path = Path(self.temp.name) / "config.yaml"
+        original = 'drive:\n  base_folder_id: test\nemail:\n  include_senders:\n    - "example.com"\n'
+        for blacklist in (False, True):
+            with self.subTest(blacklist=blacklist):
+                path.write_text(original, encoding="utf-8")
+                cfg = load_config(str(path))
+                processor = Mock()
+                threads = [{"thread_id": "t1", "messages": [message("declined"), message("next")]}]
+                processor.get_receipt_threads.side_effect = [threads, []]
+                handler = ErrorHandler(cfg)
+                resolver = ReceiptResolver(cfg, _approve_discovery)
+                with patch("src.main.extract_attachments", return_value=[]) as attachments, \
+                     patch("src.main.sys.stdin.isatty", side_effect=[True, True, False]), \
+                     patch("src.main.click.confirm", side_effect=[False, blacklist]) as confirm:
+                    _run(processor, Mock(), handler, cfg, False, resolver, config_path=str(path))
+                confirm.assert_called_with("Add sender domain example.com to the blacklist?", default=False)
+                self.assertEqual(confirm.call_count, 2)
+                processor.mark_message_as_processed.assert_not_called()
+                saved = load_config(str(path))
+                self.assertEqual(saved.email.exclude_senders, ["example.com"] if blacklist else [])
+                self.assertEqual(saved.email.include_senders, ["example.com"])
+                self.assertEqual(attachments.call_count, 1 if blacklist else 2)
+                self.assertEqual([entry[0] for entry in handler.unresolved], [] if blacklist else ["next"])
+                if blacklist:
+                    client = Mock()
+                    self.assertEqual(EmailProcessor(client, saved).get_receipt_threads(), [])
+                    client.gmail.users.assert_not_called()
+                else:
+                    self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_disabled_discovery_stops_without_prompt(self):
         approve = Mock()

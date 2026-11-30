@@ -3,11 +3,49 @@ Gmail search query builder — port of buildGmailQuery() / buildDateRangeQuery()
 in EmailProcessor.gs and DateUtils.gs.
 """
 import logging
+from email.utils import parseaddr
 
-from config.config_schema import AppConfig
+from config.config_schema import AppConfig, EmailConfig
 from src.utils.date_utils import build_date_range_query
 
 logger = logging.getLogger(__name__)
+
+
+def _sender_rule(rule: str) -> str:
+    return rule.strip().casefold().removeprefix("@")
+
+
+def _covers(rule: str, address_or_domain: str) -> bool:
+    if "@" in rule:
+        return rule == address_or_domain
+    domain = address_or_domain.rsplit("@", 1)[-1]
+    return domain == rule or domain.endswith("." + rule)
+
+
+def sender_matches(sender: str, rules: list[str]) -> bool:
+    address = parseaddr(sender)[1].casefold()
+    return "@" in address and any(_covers(rule, address) for raw in rules if (rule := _sender_rule(raw)))
+
+
+def approved_sender_rules(email: EmailConfig) -> list[tuple[str, list[str]]]:
+    """Keep explicit subdomain exceptions and apply exclusions within each included domain."""
+    excluded = {_sender_rule(rule) for rule in email.exclude_senders}
+    rules = []
+    for raw in email.include_senders:
+        include = _sender_rule(raw)
+        domain = include.rsplit("@", 1)[-1]
+        if include and include not in excluded and domain not in excluded:
+            blockers = sorted(rule for rule in excluded if rule and _covers(include, rule))
+            rules.append((include, blockers))
+    return rules
+
+
+def sender_is_approved(sender: str, rules: list[tuple[str, list[str]]]) -> bool:
+    address = parseaddr(sender)[1].casefold()
+    return "@" in address and any(
+        _covers(include, address) and not any(_covers(rule, address) for rule in blockers)
+        for include, blockers in rules
+    )
 
 
 def build_gmail_query(cfg: AppConfig, review: bool = False, date_parts: list[str] | None = None) -> str:
@@ -41,16 +79,18 @@ def build_gmail_query(cfg: AppConfig, review: bool = False, date_parts: list[str
     elif general:
         parts.extend(general)
 
-    # Global exclusions also filter messages admitted by include_labels.
-    included = email.include_senders
     if review:
-        for sender in [*included, *email.exclude_senders]:
+        for sender in [*email.include_senders, *email.exclude_senders]:
             parts.append(f'-from:"{sender.lstrip("@")}"')
-    elif included:
-        parts.append("(" + " OR ".join('from:"' + sender.lstrip('@') + '"' for sender in included) + ")")
     else:
-        # Callers avoid executing the approved search when the whitelist is empty.
-        parts.append('from:"__no_approved_sender__"')
+        branches = []
+        for include, blockers in approved_sender_rules(email):
+            branch = f'from:"{include}"'
+            if blockers:
+                exclusions = " ".join(f'-from:"{sender}"' for sender in blockers)
+                branch = f"({branch} {exclusions})"
+            branches.append(branch)
+        parts.append("(" + " OR ".join(branches) + ")" if branches else 'from:"__no_approved_sender__"')
 
     # Date range
     if date_parts is None:
