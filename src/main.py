@@ -16,6 +16,7 @@ import re
 import sys
 from email.utils import parseaddr
 from contextlib import closing
+from difflib import unified_diff
 from pathlib import Path
 
 import click
@@ -32,8 +33,7 @@ from src.errors.handler import ErrorHandler
 from src.errors.diagnostics import safe_exception_detail
 from src.receipts import prepare_receipt
 from src.utils.date_utils import build_date_range_query
-from src.vendors.discovery import discovery_hosts
-from src.vendors.registry import VendorRegistry
+from src.vendors.registry import VendorRegistry, format_vendor_yaml, matching_flow
 from src.vendors.schema import Match, Vendor
 from src.vendors.service import DiscoveryRequired, ReceiptResolver
 
@@ -104,7 +104,7 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
     error_handler = ErrorHandler(cfg)
     processor = EmailProcessor(client, cfg)
     resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_review_vendor_identity,
-                               approve_host=_approve_discovery_host)
+                               approve_host=_approve_discovery_host, review_amendment=_review_vendor_amendment)
 
     critical_error: Exception | None = None
     try:
@@ -348,13 +348,15 @@ def test_gmail(config: str, verbose: bool) -> None:
 # ---------------------------------------------------------------------------
 
 def _approve_discovery(message, vendor, hosts) -> bool:
-    kind = f"repair vendor '{vendor.id}'" if vendor else "learn a new vendor"
-    number = getattr(message, "_display_number", None)
-    if isinstance(number, int):
-        click.echo(_format_message_line(message, number, "Approval requested"))
+    if vendor:
+        click.echo(f"Known vendor: {vendor.display_name or vendor.name} ({vendor.id})")
+        if matching_flow(vendor, message) is None:
+            click.echo("This message is outside the vendor's saved rules. Discovery will look for an additional rule and download flow.")
+        else:
+            click.echo("Discovery will look for a working download flow for this vendor.")
     else:
-        click.echo(f"\nMessage {message.id}: {message.get_subject()} ({message.get_from()})")
-    click.echo(f"Discovery will {kind}, send this email body and browser observations to Codex using your ChatGPT login, "
+        click.echo("Discovery will try to learn a new vendor.")
+    click.echo("Discovery will send this email body and browser observations to Codex using your ChatGPT login "
                "and use a browser to inspect receipt links.")
     click.echo("Approved network hosts: " + ", ".join(hosts))
     click.echo("A config is saved only after a fresh replay downloads a valid PDF.")
@@ -364,12 +366,22 @@ def _approve_discovery(message, vendor, hosts) -> bool:
     return click.confirm("Approve discovery for this message?", default=True)
 
 
-def _review_vendor_identity(message, identity, registry, existing=None):
+def _review_vendor_amendment(_message, existing, proposed):
+    if not sys.stdin.isatty():
+        return False
+    click.echo(f"Discovery downloaded a PDF for {existing.display_name or existing.name} ({existing.id}).")
+    click.echo("Proposed recipe changes")
+    before = format_vendor_yaml(existing, exclude_defaults=True)
+    after = format_vendor_yaml(proposed, exclude_defaults=True)
+    diff = unified_diff(before.splitlines(), after.splitlines(), fromfile="Current recipe", tofile="Proposed recipe", lineterm="")
+    click.echo("\n".join(diff))
+    click.echo("After approval, a fresh replay must download a valid PDF before the recipe is saved.")
+    return click.confirm(f"Approve amendment to {existing.id}?", default=False)
+
+
+def _review_vendor_identity(_message, identity, registry, existing=None):
     if not sys.stdin.isatty():
         raise DiscoveryRequired("Vendor approval requires an interactive terminal")
-    number = getattr(message, "_display_number", None)
-    if isinstance(number, int):
-        click.echo(_format_message_line(message, number, "Approval requested"))
     click.echo(f"Discovered vendor: {identity.get('vendor_name')} (key: {identity.get('vendor_id')})")
     while True:
         values = {}
@@ -397,13 +409,10 @@ def _review_vendor_identity(message, identity, registry, existing=None):
         identity = values
 
 
-def _approve_discovery_host(message, host):
+def _approve_discovery_host(_message, host):
     if not sys.stdin.isatty():
         return False
-    number = getattr(message, "_display_number", None)
-    if isinstance(number, int):
-        click.echo(_format_message_line(message, number, "Approval requested"))
-    click.echo(f"Discovery for message {message.id} found an additional host: {host}")
+    click.echo(f"Discovery found an additional host: {host}")
     click.echo("Loading it may share receipt URLs, referrer and browser metadata with this host. Approval applies to this recipe and its replay.")
     return click.confirm("Allow this additional host?", default=False)
 
@@ -427,15 +436,34 @@ def learn_vendor(config_path, message_id, vendor_id, verbose):
     registry = VendorRegistry(cfg.vendors.directory)
     matched = registry.match(message)
     vendor = registry.vendors.get(vendor_id) if vendor_id else matched
+    if vendor_id and vendor is None:
+        raise click.ClickException(f"Unknown vendor key: {vendor_id}")
     if matched and vendor_id and matched.id != vendor_id:
         raise click.ClickException(f"Message already matches {matched.id}; use that vendor key to repair it")
     resolver = ReceiptResolver(cfg, _approve_discovery, vendor_identity=_review_vendor_identity,
-                               approve_host=_approve_discovery_host)
+                               approve_host=_approve_discovery_host, review_amendment=_review_vendor_amendment)
+    _show_message(message, 1)
     try:
         resolver.discover(message, vendor)
     except DiscoveryRequired as exc:
         raise click.ClickException(str(exc)) from None
     click.echo("Vendor discovery completed and replay verified.")
+
+
+def _review_sender(sender, decisions, config_path, cfg):
+    address = parseaddr(sender)[1].strip().casefold()
+    if "@" not in address:
+        return "skip"
+    domain = address.rsplit("@", 1)[1]
+    if domain not in decisions:
+        click.echo(f"New sender domain: {domain} ({address})")
+        choice = click.prompt("Include, exclude, or skip", type=click.Choice(["include", "exclude", "skip"], case_sensitive=False), default="skip").lower()
+        if choice != "skip":
+            key = "include_senders" if choice == "include" else "exclude_senders"
+            save_sender_decision(config_path, key, domain)
+            getattr(cfg.email, key).append(domain)
+        decisions[domain] = choice
+    return decisions[domain]
 
 
 def _run(
@@ -450,7 +478,8 @@ def _run(
 ) -> None:
     logger = logging.getLogger(__name__)
     resolver = resolver or ReceiptResolver(cfg, _approve_discovery,
-        vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host)
+        vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host,
+        review_amendment=_review_vendor_amendment)
     if not unattended:
         click.echo("Starting email processing (dry-mode)" if dry_run else "Starting email processing")
     error_handler.date_parts = build_date_range_query(cfg.email.time_range)
@@ -459,39 +488,18 @@ def _run(
     candidates = []
     if not unattended and config_path and sys.stdin.isatty():
         candidates = processor.get_receipt_threads(review=True)
-    if not unattended:
-        found = [*threads, *candidates]
-        count = sum(len(thread["messages"]) for thread in found)
-        thread_count = len({thread["thread_id"] for thread in found})
-        click.echo(f"Found {thread_count} threads / {count} messages")
+    candidate_ids = {message.id for thread in candidates for message in thread["messages"]}
     if candidates:
-        decisions = {}
-        approved = []
-        for thread in candidates:
-            messages = []
-            for message in thread["messages"]:
-                address = parseaddr(message.get_from())[1].strip().casefold()
-                if "@" not in address:
-                    continue
-                domain = address.rsplit("@", 1)[1]
-                if domain not in decisions:
-                    click.echo(f"New sender domain: {domain} ({address}) | {message.get_subject()}")
-                    choice = click.prompt("Include, exclude, or skip", type=click.Choice(["include", "exclude", "skip"], case_sensitive=False), default="skip").lower()
-                    decisions[domain] = choice
-                    if choice != "skip":
-                        key = "include_senders" if choice == "include" else "exclude_senders"
-                        save_sender_decision(config_path, key, domain)
-                        getattr(cfg.email, key).append(domain)
-                if decisions[domain] == "include":
-                    messages.append(message)
-            if messages:
-                approved.append({"thread_id": thread["thread_id"], "messages": messages})
         by_id = {thread["thread_id"]: thread for thread in threads}
-        for thread in approved:
+        for thread in candidates:
             if thread["thread_id"] in by_id:
                 by_id[thread["thread_id"]]["messages"].extend(thread["messages"])
             else:
-                threads.append(thread)
+                by_id[thread["thread_id"]] = thread
+        threads = list(by_id.values())
+    if not unattended:
+        count = sum(len(thread["messages"]) for thread in threads)
+        click.echo(f"Found {len(threads)} threads / {count} messages")
     logger.info("Processing %d thread(s)", len(threads))
 
     if not threads:
@@ -500,6 +508,7 @@ def _run(
         return
 
     message_number = 0
+    sender_decisions = {}
     for idx, thread in enumerate(threads, 1):
         thread_id = thread["thread_id"]
         messages: list[EmailMessage] = thread["messages"]
@@ -508,14 +517,19 @@ def _run(
         try:
             for message in messages:
                 message_number += 1
-                if not unattended:
-                    message._display_number = message_number
-                error_handler.scanned += 1
+                if not unattended or dry_run:
+                    _show_message(message, message_number)
                 subject = message.get_subject()
                 sender = message.get_from()
+                if message.id in candidate_ids:
+                    choice = _review_sender(sender, sender_decisions, config_path, cfg)
+                    if choice != "include":
+                        click.echo("Skipped: sender excluded" if choice == "exclude" else "Skipped: sender not included")
+                        continue
+                error_handler.scanned += 1
                 logger.info('Message: "%s" from %s', subject, sender)
                 if dry_run and unattended:
-                    click.echo(f"  [match] {subject} — {sender} (matched Gmail search)")
+                    click.echo("Matched Gmail search")
                 message_saved = False
                 message_complete = True
                 result = "Skipped: no receipt found"
@@ -608,14 +622,14 @@ def _run(
 
                 finally:
                     if not unattended:
-                        click.echo(_format_message_line(message, message_number, result))
+                        click.echo(result)
 
                 if unattended and message_saved and message_complete and not dry_run:
                     processor.mark_message_as_processed(message.id)
 
 
-        except RuntimeError:
-            raise  # re-raise circuit breaker
+        except (RuntimeError, click.Abort):
+            raise
         except Exception as exc:
             error_handler.record_failure(f"Thread {thread_id}", exc)
             if not cfg.error_handling.skip_failed_emails:
@@ -633,10 +647,11 @@ def _reverse_hebrew_for_display(text: str) -> str:
     return re.sub(r"[\u0590-\u05ff]+(?: +[\u0590-\u05ff]+)*", lambda match: match.group()[::-1], text)
 
 
-def _format_message_line(message, number: int, result: str) -> str:
-    fields = (message.get_from(), message.get_subject(), message.get_date_str(), result)
+def _show_message(message, number: int) -> None:
+    click.echo(f"\n------ {number} -------")
+    fields = (message.get_from(), message.get_subject(), message.get_date_str())
     line = " | ".join(" ".join(str(field).split()) for field in fields)
-    return f"{number}. {_reverse_hebrew_for_display(line)}"
+    click.echo(_reverse_hebrew_for_display(line))
 
 
 def _load_and_log(config_path: str, verbose: bool, quiet_console: bool = False) -> AppConfig:

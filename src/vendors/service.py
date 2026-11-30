@@ -4,7 +4,7 @@ import logging
 
 from .discovery import VendorLearner, discovery_hosts
 from .engine import VendorEngine
-from .registry import VendorRegistry
+from .registry import VendorRegistry, matching_flow, vendor_with_flow
 
 logger = logging.getLogger(__name__)
 
@@ -14,10 +14,12 @@ class DiscoveryRequired(RuntimeError):
 
 
 class ReceiptResolver:
-    def __init__(self, cfg, approve, allow_discovery=True, vendor_identity=None, approve_host=None):
+    def __init__(self, cfg, approve, allow_discovery=True, vendor_identity=None, approve_host=None,
+                 review_amendment=None):
         self.cfg, self.approve, self.allow_discovery = cfg, approve, allow_discovery
         self.vendor_identity = vendor_identity
         self.approve_host = approve_host
+        self.review_amendment = review_amendment
         self.registry = VendorRegistry(cfg.vendors.directory) if cfg.vendors.enabled else None
         self.engine = VendorEngine(cfg)
 
@@ -26,17 +28,30 @@ class ReceiptResolver:
         if not self.registry or not self.allow_discovery or not self.cfg.discovery.enabled:
             raise DiscoveryRequired("Vendor discovery is disabled")
         vendor = vendor or self.registry.match(message)
+        if vendor is None:
+            candidates = self.registry.sender_name_candidates(message)
+            if len(candidates) > 1:
+                keys = ", ".join(candidate.id for candidate in candidates)
+                raise DiscoveryRequired(f"Sender name matches multiple vendors ({keys}). Use learn-vendor with --vendor-id.")
+            if candidates:
+                vendor = candidates[0]
+        if vendor:
+            flow = matching_flow(vendor, message)
+            if flow is not None and flow is not vendor:
+                vendor = vendor_with_flow(vendor, flow)
         hosts = discovery_hosts(message, vendor)
         if not self.approve(message, vendor, hosts):
             raise DiscoveryRequired(f"Discovery declined for message {message.id}; no config changed")
-        if not self.vendor_identity:
+        if not self.vendor_identity and not (vendor and self.review_amendment):
             raise DiscoveryRequired("Interactive vendor approval is required")
         try:
             _, attachments, path = VendorLearner(self.cfg, self.registry).learn(
-                message, vendor, hosts, review=self.vendor_identity, approve_host=self.approve_host)
+                message, vendor, hosts, review=self.vendor_identity, approve_host=self.approve_host,
+                review_amendment=self.review_amendment)
         except Exception as exc:
             raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc
-        logger.info("Verified vendor config saved: %s", path)
+        if path is not None:
+            logger.info("Verified vendor config saved: %s", path)
         return attachments
 
     def resolve(self, message, dry_run=False):

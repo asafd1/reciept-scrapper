@@ -20,7 +20,7 @@ from config.loader import load_config
 from src.errors.handler import ErrorHandler
 from src.gmail.processor import EmailMessage, EmailProcessor
 from src.gmail.query_builder import build_gmail_query
-from src.main import _approve_discovery, _review_vendor_identity, _run, cli
+from src.main import _approve_discovery, _approve_discovery_host, _review_vendor_amendment, _review_vendor_identity, _run, cli
 from src.receipts import prepare_receipt
 from src.vendors.browser_proxy import browser_proxy
 from src.vendors.discovery import VendorLearner, discovery_hosts
@@ -82,16 +82,40 @@ class VendorTests(unittest.TestCase):
             self.assertTrue(_approve_discovery(message(), None, ["example.com"]))
         self.assertTrue(confirm.call_args.kwargs["default"])
 
-    def test_discovery_confirmation_shows_numbered_message(self):
+    def test_message_has_one_numbered_divider_across_discovery_prompts(self):
         msg = message(sender="\u05e9\u05dc\u05d5\u05dd <billing@example.com>")
-        msg._display_number = 3
-        with patch("src.main.sys.stdin.isatty", return_value=True), \
+        candidate = message("m2", sender="Unknown <sender@new.example.com>")
+        processor, resolver = Mock(), Mock()
+        processor.get_receipt_threads.side_effect = [
+            [{"thread_id": "t1", "messages": [msg]}],
+            [{"thread_id": "t1", "messages": [candidate]}],
+        ]
+        vendor = recipe()
+
+        def discover(current, **kwargs):
+            _approve_discovery(current, vendor, ["example.com"])
+            _approve_discovery_host(current, "cdn.example.com")
+            _review_vendor_amendment(current, vendor, vendor.model_copy(update={"timeout": 40}))
+            return []
+
+        resolver.resolve.side_effect = discover
+        runner = CliRunner()
+        with runner.isolation() as output, \
+             patch("src.main.sys.stdin.isatty", return_value=True), \
              patch("src.main.click.confirm", return_value=True), \
-             patch("src.main.click.echo") as echo:
-            _approve_discovery(msg, None, ["example.com"])
-        line = echo.call_args_list[0].args[0]
-        self.assertTrue(line.startswith("3. \u05dd\u05d5\u05dc\u05e9 <billing@example.com> | Invoice |"))
-        self.assertIn("Approval requested", line)
+             patch("src.main.click.prompt", return_value="skip"), \
+             patch("src.main.extract_attachments", return_value=[]):
+            _run(processor, Mock(), ErrorHandler(self.cfg), self.cfg, False, resolver, config_path="unused")
+            text = output[0].getvalue().decode()
+        self.assertEqual(text.count("------ 1 -------"), 1)
+        self.assertEqual(text.count("------ 2 -------"), 1)
+        self.assertEqual(text.count("\u05dd\u05d5\u05dc\u05e9 <billing@example.com> | Invoice |"), 1)
+        first, second = text.split("------ 2 -------")
+        self.assertIn("Proposed recipe changes", first)
+        self.assertIn("Skipped: no receipt found", first)
+        self.assertIn("New sender domain", second)
+        self.assertIn("Skipped: sender not included", second)
+        resolver.resolve.assert_called_once()
 
     def test_dynamic_recipe_uses_each_message_not_sample_url(self):
         with patch("src.vendors.engine.download_pdf", return_value=PDF) as download:
@@ -424,6 +448,66 @@ class VendorTests(unittest.TestCase):
             with self.assertRaises(DiscoveryRequired):
                 ReceiptResolver(self.cfg, approve).resolve(message())
         self.assertEqual(approve.call_args.args[1].id, "example")
+
+    def test_sender_name_amendment_keeps_existing_rule_and_download_flow(self):
+        vendor = recipe()
+        vendor.display_name = "מועדון ספורט רמת אביב"
+        vendor.match.subject_pattern = "^Invoice$"
+        vendor.identity_domains = ["example.com"]
+        path = self.registry.save(vendor)
+        original = path.read_bytes()
+        cancellation = message(sender='"מועדון ספורט רמת אביב" <billing@example.com>', token="cancel/7100033")
+        cancellation.get_subject = lambda: "ביטול קבלה מס' 7100033"
+        pattern = r"^ביטול קבלה מס' \d+$"
+        steps = [Step(action="extract", pattern=r'(https://receipts\.example\.com/invoice/cancel/\d+)'),
+                 Step(action="request", value="{url}")]
+        resolver = ReceiptResolver(self.cfg, _approve_discovery, review_amendment=_review_vendor_amendment)
+
+        for outcome in ("decline", "failed replay", "saved"):
+            with self.subTest(outcome=outcome):
+                download_results = [PDF, ValueError("replay failed") if outcome == "failed replay" else PDF]
+                with patch("src.vendors.discovery.CodexPlanner") as planner, \
+                     patch("src.vendors.engine.download_pdf", side_effect=download_results) as download, \
+                     patch("src.main.sys.stdin.isatty", return_value=True), \
+                     patch("src.main.click.confirm", side_effect=[True, outcome != "decline"]) as confirm, \
+                     patch("src.main.click.echo") as echo:
+                    planner.return_value.next_step.side_effect = [
+                        *[{"step": step.model_dump()} for step in steps], {"match": {"subject_pattern": pattern}},
+                    ]
+                    if outcome == "saved":
+                        self.assertEqual(resolver.resolve(cancellation)[0]["vendor_id"], vendor.id)
+                    else:
+                        with self.assertRaises(DiscoveryRequired):
+                            resolver.resolve(cancellation)
+                        self.assertEqual(path.read_bytes(), original)
+                        self.assertFalse(path.with_suffix(".yaml.bak").exists())
+                    self.assertEqual(download.call_count, 1 if outcome == "decline" else 2)
+                    self.assertEqual(confirm.call_args.args[0], "Approve amendment to example?")
+                    output = "\n".join(call.args[0] for call in echo.call_args_list)
+                    self.assertIn("Known vendor: מועדון ספורט רמת אביב (example)", output)
+                    self.assertIn("+variants:", output)
+                    self.assertIn(pattern, output)
+
+        self.assertEqual(path.with_suffix(".yaml.bak").read_bytes(), original)
+        keys = [line.partition(":")[0] for line in path.read_text(encoding="utf-8").splitlines()[:4]]
+        self.assertEqual(keys, ["id", "name", "display_name", "identity_domains"])
+        resolver.registry.reload()
+        self.assertEqual(resolver.registry.vendors[vendor.id].identity_domains, vendor.identity_domains)
+        self.assertEqual(resolver.registry.match(message()).steps, vendor.steps)
+        self.assertEqual(resolver.registry.match(cancellation).steps, steps)
+        other_issuer = message(sender="Another Issuer <billing@example.com>")
+        other_issuer.get_subject = cancellation.get_subject
+        self.assertIsNone(resolver.registry.match(other_issuer))
+        self.assertEqual(list(Path(self.temp.name).glob("*.yaml")), [path])
+
+    def test_ambiguous_sender_display_name_requires_explicit_vendor(self):
+        for key in ("first", "second"):
+            self.registry.save(Vendor(id=key, name="Two Shops", match={"subject_pattern": key}))
+        approve = Mock()
+        resolver = ReceiptResolver(self.cfg, approve)
+        with self.assertRaisesRegex(DiscoveryRequired, "first, second.*--vendor-id"):
+            resolver.discover(message(sender='"  TWO SHOPS  " <billing@example.com>'))
+        approve.assert_not_called()
 
     def test_approved_discovery_returns_receipt_for_same_message(self):
         with patch("src.vendors.service.VendorLearner") as learner:

@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .codex_planner import CodexPlanner
 from .engine import FlowSession, VendorEngine
-from .schema import Match, Step, Vendor
+from .registry import matching_flow, sender_display_name, vendor_with_flow
+from .schema import Match, Step, Vendor, VendorFlow
 from .network import UnapprovedHost, check_url
 
 logger = logging.getLogger(__name__)
@@ -84,11 +85,16 @@ class VendorLearner:
         self.planner = planner
         self.engine = engine or VendorEngine(cfg)
 
-    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None, subject_pattern=None, review=None, approve_host=None):
+    def learn(self, message, existing=None, allowed_hosts=None, vendor_id=None, vendor_name=None,
+              subject_pattern=None, review=None, approve_host=None, review_amendment=None):
         sender = parseaddr(message.get_from())[1].lower()
         if not sender or "@" not in sender:
             raise ValueError("Cannot learn a vendor without a valid sender address")
         hosts = list(allowed_hosts) if allowed_hosts is not None else discovery_hosts(message, existing)
+        if existing:
+            existing = self.registry.vendors.get(existing.id, existing)
+        original_flow = matching_flow(existing, message) if existing else None
+        active_vendor = vendor_with_flow(existing, original_flow or existing) if existing else None
         if not existing and not review and (not vendor_id or not vendor_name):
             raise ValueError("New vendor discovery requires a vendor ID and display name")
         identifier = existing.id if existing else vendor_id
@@ -113,7 +119,7 @@ class VendorLearner:
                     "email": {"sender": sender, "subject": message.get_subject(), "body": session.values["body"][:24000]},
                     "approved_hosts": hosts, "require_https": self.cfg.vendors.require_https,
                     "step_schema": Step.model_json_schema(),
-                    "existing_vendor": existing.model_dump(exclude_none=True) if existing else None,
+                    "existing_vendor": active_vendor.model_dump(exclude_none=True) if active_vendor else None,
                     "successful_steps": [s.model_dump(exclude_none=True) for s in steps],
                     "history": history, "observation": session.observe(),
                 }
@@ -201,17 +207,24 @@ class VendorLearner:
                 if result:
                     if not any(s.action == "extract" and s.source == "body" for s in steps):
                         raise ValueError("Learned recipe must extract its input from the email body")
-                    candidate = Vendor(
-                        id=identifier or "pending-discovery", name=existing.name if existing else (vendor_name or "Pending discovery"),
-                        display_name=existing.display_name if existing else vendor_name,
-                        vendor_key=existing.vendor_key if existing else None,
-                        document_type=existing.document_type if existing else None,
-                        recurring_bill_days=existing.recurring_bill_days if existing else None,
-                        metadata=existing.metadata if existing else {},
-                        match=existing.match if existing else Match(senders=[sender], subject_pattern=subject_pattern),
-                        allowed_hosts=hosts, steps=steps, timeout=self.cfg.discovery.timeout,
-                    )
-                    if review:
+                    if existing:
+                        rule = original_flow.match if original_flow is not None else self._amendment_match(
+                            planner, context, message, sender)
+                        flow = VendorFlow(match=rule, allowed_hosts=hosts, steps=steps,
+                                          timeout=original_flow.timeout if original_flow else self.cfg.discovery.timeout)
+                        if original_flow is existing:
+                            candidate = vendor_with_flow(existing, flow)
+                        else:
+                            variants = [flow if variant is original_flow else variant for variant in existing.variants]
+                            if original_flow is None:
+                                variants.append(flow)
+                            candidate = existing.model_copy(update={"variants": variants})
+                    else:
+                        candidate = Vendor(
+                            id=identifier or "pending-discovery", name=vendor_name or "Pending discovery",
+                            display_name=vendor_name, match=Match(senders=[sender], subject_pattern=subject_pattern),
+                            allowed_hosts=hosts, steps=steps, timeout=self.cfg.discovery.timeout)
+                    if review and not (existing and review_amendment):
                         identity_context = dict(context, task="identify_vendor", observation=session.observe(),
                                                 taken_vendor_ids=list(self.registry.vendors))
                         if existing:
@@ -224,24 +237,42 @@ class VendorLearner:
                         approved = review(message, identity, self.registry, existing)
                         if not approved:
                             raise ValueError("Vendor approval declined; no config changed")
-                        candidate.id = approved["vendor_id"]
-                        candidate.name = candidate.display_name = approved["vendor_name"]
-                        candidate.match.subject_pattern = approved.get("subject_pattern")
-                        candidate = Vendor.model_validate(candidate.model_dump())
-                        identifier = candidate.id
+                        if not existing:
+                            candidate.id = approved["vendor_id"]
+                            candidate.name = candidate.display_name = approved["vendor_name"]
+                            candidate.match.subject_pattern = approved.get("subject_pattern")
+                            candidate = Vendor.model_validate(candidate.model_dump())
+                            identifier = candidate.id
                     break
         if candidate is None:
             logger.warning("Discovery failed: vendor=%s reason=step budget exhausted", identifier)
             raise ValueError("Discovery exhausted its step budget; vendor config was not changed")
+        replay_flow = matching_flow(candidate, message)
+        if replay_flow is None:
+            raise ValueError("Proposed rule does not match this message; no config changed")
+        if existing and review_amendment and candidate != existing:
+            if not review_amendment(message, existing, candidate):
+                raise ValueError("Vendor amendment declined; no config changed")
         # A separate session proves that the saved recipe needs no discovery state.
         logger.info("Discovery replay started: vendor=%s steps=%d", identifier, len(steps))
         try:
-            attachments = self.engine.run(candidate, message)
+            attachments = self.engine.run(vendor_with_flow(candidate, replay_flow), message)
         except Exception as exc:
             logger.warning("Discovery replay failed: vendor=%s reason=%s", identifier, _failure_category(exc))
             raise
         if not attachments:
             raise ValueError("Replay failed; vendor config was not changed")
+        if existing and review_amendment and candidate == existing:
+            return candidate, attachments, None
         path = self.registry.save(candidate, previous_id=existing.id if existing else None)
         logger.info("Discovery completed: vendor=%s verified_config=%s", identifier, path.name)
         return candidate, attachments, path
+
+    @staticmethod
+    def _amendment_match(planner, context, message, sender):
+        proposal = planner.next_step(dict(context, task="amend_match")).get("match")
+        pattern = proposal.get("subject_pattern") if isinstance(proposal, dict) else None
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ValueError("Discovery did not propose a subject rule for the new message format")
+        name = sender_display_name(message)
+        return Match(senders=[sender], sender_names=[name] if name else [], subject_pattern=pattern)
