@@ -156,7 +156,7 @@ def replace_runtime_token(backend, replacement, expires_on, app_config):
             try:
                 backend.delete_password(CANDIDATE_TARGET, "candidate")
             except Exception:
-                raise ConnectionCheckError("Candidate credential cleanup failed. Inspect runtime status and remove receipt-scraper/bws/local/candidate in Windows Credential Manager.") from None
+                raise ConnectionCheckError(f"Candidate credential cleanup failed. Inspect runtime status and remove {CANDIDATE_TARGET} in Windows Credential Manager.") from None
 
 
 def _verify_linux(source, app_config):
@@ -250,7 +250,10 @@ def rotate_interactively(app_config):
                 replace_linux_token(replacement, expires_on, app_config)
             else:
                 from keyring.backends.Windows import WinVaultKeyring
-                replace_runtime_token(WinVaultKeyring(), replacement, expires_on, app_config)
+
+                backend = WinVaultKeyring()
+                backend.persist = "local machine"  # Match Set-BwsCredential.ps1 across rotations.
+                replace_runtime_token(backend, replacement, expires_on, app_config)
         finally:
             replacement = None
     print("Replacement verified and installed. Restart running receipt-scraper processes.")

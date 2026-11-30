@@ -204,9 +204,9 @@ terminal from this project folder:
 ```
 
 Paste the token only into the hidden prompt, then clear it from your clipboard.
-The script creates or replaces the generic credential `receipt-scraper/bws/local`
-with account name `runtime`. It uses the native Windows credential API and does
-not require Python or store the token in a file or environment variable.
+The script creates or replaces the generic credential `receipt-scraper/bws/windows-runtime`
+with account name `runtime` and Local machine persistence. It uses the native Windows
+credential API and does not require Python or store the token in a file or environment variable.
 
 Check that the local entry exists without displaying its value:
 

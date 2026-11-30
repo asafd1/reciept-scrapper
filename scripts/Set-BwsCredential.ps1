@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$credentialTarget = 'receipt-scraper/bws/local'
+$credentialTarget = 'receipt-scraper/bws/windows-runtime'
 $credentialAccount = 'runtime'
 if ($Provisioning) {
     $credentialTarget = 'receipt-scraper/bws/local/provisioning'

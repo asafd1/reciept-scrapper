@@ -11,11 +11,11 @@ from pathlib import Path
 from time import monotonic
 from uuid import UUID
 
-CREDENTIAL_TARGET = "receipt-scraper/bws/local"
+CREDENTIAL_TARGET = "receipt-scraper/bws/windows-runtime"
 CREDENTIAL_ACCOUNT = "runtime"
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "bws.json"
 DEFAULT_GOOGLE_AUTH_CONFIG = DEFAULT_CONFIG.with_name("bws-google-auth.json")
-PROVISIONING_TARGET = CREDENTIAL_TARGET + "/provisioning"
+PROVISIONING_TARGET = "receipt-scraper/bws/local/provisioning"
 CANDIDATE_TARGET = CREDENTIAL_TARGET + "/candidate"
 _ACCOUNT = ContextVar("bws_credential_account", default=CREDENTIAL_ACCOUNT)
 _IN_WORKER = False

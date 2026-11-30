@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import queue
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch, call
 
@@ -163,7 +164,10 @@ class RotationTests(unittest.TestCase):
         explicit = date.today() + timedelta(days=90)
         for platform in ("win32", "linux"):
             for entry, expected in (("", default), (explicit.isoformat(), explicit)):
+                backend = SimpleNamespace(persist=None)
+                windows_module = SimpleNamespace(WinVaultKeyring=lambda: backend)
                 with self.subTest(platform=platform, entry=entry), \
+                     patch.dict("sys.modules", {"keyring.backends.Windows": windows_module}), \
                      patch("src.secrets.rotation.sys.platform", platform), \
                      patch("src.secrets.rotation.sys.stdin.isatty", return_value=True), \
                      patch("src.secrets.rotation._rotation_lock", return_value=nullcontext()), \
@@ -177,7 +181,8 @@ class RotationTests(unittest.TestCase):
                     if platform == "linux":
                         linux.assert_called_once_with("replacement", expected, "config.yaml")
                     else:
-                        self.assertEqual(windows.call_args.args[1:], ("replacement", expected, "config.yaml"))
+                        windows.assert_called_once_with(backend, "replacement", expected, "config.yaml")
+                        self.assertEqual(backend.persist, "local machine")
 
     def test_rotation_prompt_rejects_nonfuture_expiry(self):
         from src.secrets.rotation import rotate_interactively
