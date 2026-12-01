@@ -18,6 +18,7 @@ VENDORS = {
 }
 PERIOD_VENDORS = {'iec', 'mei-avivim', 'arnona-tel-aviv'}
 PARSER_VERSION = 3
+PROPERTY_ID_FIRST_VERSION = 3
 MONEY = r'(-?\d[\d,]*\.\d{2})'
 DATE = r'\d{1,2}[./]\d{1,2}[./](?:20\d{2}|\d{2})(?!\d)'
 

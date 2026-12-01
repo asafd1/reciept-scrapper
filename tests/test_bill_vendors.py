@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 
-from src.bill_parsing import ParsedDocument, cellcom_service, identify_vendor, parse_page
+from src.bill_parsing import PARSER_VERSION, ParsedDocument, cellcom_service, identify_vendor, parse_page
 from src.bill_report import FOLDER, anomaly_flags, chartable_bills, recurring_bill_warnings, sync_drive, trend_series
 from src.bill_store import BillStore
 from src.main import cli
@@ -171,7 +171,8 @@ class BillVendorTests(unittest.TestCase):
     def test_cadence_and_extraction_warnings(self):
         row = {'vendor': 'mei-avivim', 'kind': 'statement', 'issue_date': '2026-11-01',
                'period_start': '2026-09-01', 'period_end': '2026-10-31', 'reference': '12345678',
-               'property_id': '987654', 'billed_minor': None, 'due_minor': 12345, 'filename': 'bill.pdf'}
+               'property_id': '987654', 'parser_version': PARSER_VERSION,
+               'billed_minor': None, 'due_minor': 12345, 'filename': 'bill.pdf'}
         limits = {'mei-avivim': 75}
         self.assertEqual(recurring_bill_warnings([row], {}, limits, date(2027, 1, 15)), [])
         newer_payment = dict(row, kind='receipt', issue_date='2027-01-15')
@@ -180,3 +181,15 @@ class BillVendorTests(unittest.TestCase):
         self.assertIn('76 days ago', warnings[0])
         warnings = recurring_bill_warnings([dict(row, property_id=None)], {}, limits, date(2026, 11, 28))
         self.assertEqual(warnings, ['Warning: mei-avivim could not extract property number from bill.pdf.'])
+
+    def test_legacy_arnona_row_predates_property_number_extraction(self):
+        legacy = {'vendor': 'arnona-tel-aviv', 'kind': 'statement', 'issue_date': '2026-02-17',
+                  'period_start': '2026-03-01', 'period_end': '2026-04-30', 'reference': '12345678',
+                  'property_id': None, 'parser_version': 2, 'billed_minor': 12345, 'due_minor': 12345,
+                  'filename': 'old.pdf'}
+        current = dict(legacy, parser_version=PARSER_VERSION, property_id='987654', filename='current.pdf')
+        limits = {'arnona-tel-aviv': 75}
+        today = date(2026, 3, 1)
+        self.assertEqual(recurring_bill_warnings([legacy, current], {}, limits, today), [])
+        self.assertEqual(recurring_bill_warnings([dict(legacy, reference=None)], {}, limits, today),
+                         ['Warning: arnona-tel-aviv could not extract bill reference from old.pdf.'])

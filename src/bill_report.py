@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from googleapiclient.errors import HttpError
 
-from src.bill_parsing import PERIOD_VENDORS, VENDORS, identify_vendor
+from src.bill_parsing import PERIOD_VENDORS, PROPERTY_ID_FIRST_VERSION, VENDORS, identify_vendor
 
 
 FOLDER = 'application/vnd.google-apps.folder'
@@ -117,7 +117,7 @@ def recurring_bill_warnings(rows, vendor_names, limits, today: date) -> list[str
             if row['billed_minor'] is None and row['due_minor'] is None:
                 missing.append('bill amount')
             if vendor in {'mei-avivim', 'arnona-tel-aviv'}:
-                if not row['property_id']:
+                if row['parser_version'] >= PROPERTY_ID_FIRST_VERSION and not row['property_id']:
                     missing.append('property number')
                 if not row['reference']:
                     missing.append('bill reference')
