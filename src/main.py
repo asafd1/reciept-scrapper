@@ -68,11 +68,13 @@ def finance(config, dry_run, limit):
                          cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
     try:
         client.authenticate()
-        summary, failed = collect(client, cfg, dry_run, limit)
+        result = collect(client, cfg, dry_run, limit)
     except Exception as exc:
         raise click.ClickException(f"Finance setup failed ({type(exc).__name__}). Check recipients and Drive access.") from None
-    click.echo(summary)
-    if failed:
+    click.echo(result.summary())
+    for mid, stage, reason in result.errors:
+        click.echo(f"Finance {mid}: {stage} ({reason})", err=True)
+    if result.errors:
         raise click.exceptions.Exit(1)
 
 
@@ -181,14 +183,8 @@ def _process_unattended(config, dry_run, limit, verbose):
         _run(processor, storage, handler, cfg, dry_run, resolver, unattended=True)
         if cfg.finance_reports.enabled:
             from src.finance import collect
-            try:
-                summary, failures = collect(client, cfg, dry_run, limit)
-                handler.warnings.append(summary)
-                if failures:
-                    critical = RuntimeError("Finance messages require review")
-            except Exception as exc:
-                handler.warnings.append(f"Finance collection failed ({type(exc).__name__})")
-                critical = RuntimeError("Finance collection failed")
+            handler.finance = collect(client, cfg, dry_run, limit)
+            click.echo(handler.finance.summary())
         bill_data_dir = os.environ.get("BILL_DATA_DIR") or os.environ.get("STATE_DIRECTORY")
         if bill_data_dir and not dry_run:
             phase = "bill import"
@@ -216,7 +212,7 @@ def _process_unattended(config, dry_run, limit, verbose):
     delivered = handler.send_notification(critical, unattended=True)
     if not delivered:
         logging.getLogger(__name__).error("Unattended summary delivery failed or is not configured")
-    if critical or handler.failed or bill_sync_failed or not delivered:
+    if critical or handler.failed or bill_sync_failed or not delivered or (handler.finance and handler.finance.errors):
         raise click.exceptions.Exit(1)
 
 

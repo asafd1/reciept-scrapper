@@ -48,16 +48,16 @@ class NotificationTests(unittest.TestCase):
         payload = kwargs["json"]
         self.assertEqual(payload["from"], "Receipts <alerts@example.com>")
         self.assertEqual(payload["to"], ["recipient@example.com"])
-        self.assertEqual(payload["subject"], "Receipt Scraper: no receipts found (2 errors)")
+        self.assertEqual(payload["subject"], "Receipt Scraper: no items found (2 errors)")
         self.assertRegex(payload["text"], r"Failed\s+: 2")
         self.assertIn("accepted by Resend", " ".join(logs.output))
         self.assertNotIn("re_test-secret", " ".join(logs.output))
 
     def test_summary_subject_reflects_receipt_and_error_counts(self):
         for successful, failed, subject in (
-            (0, 0, "Receipt Scraper: no receipts found"),
+            (0, 0, "Receipt Scraper: no items found"),
             (3, 0, "Receipt Scraper: found 3 receipts"),
-            (0, 2, "Receipt Scraper: no receipts found (2 errors)"),
+            (0, 2, "Receipt Scraper: no items found (2 errors)"),
             (3, 2, "Receipt Scraper: found 3 receipts (2 errors)"),
         ):
             with self.subTest(successful=successful, failed=failed):
@@ -65,6 +65,31 @@ class NotificationTests(unittest.TestCase):
                 self.handler.failed = failed
                 self.handler.send_notification(unattended=True)
                 self.assertEqual(self.http.call_args.kwargs["json"]["subject"], subject)
+
+    def test_finance_summary_and_failures(self):
+        from src.finance import FinanceResult
+        self.handler.failed = 0
+        self.handler.finance = FinanceResult()
+        for receipts, reports, expected in (
+            (0, 0, "no items found"), (0, 2, "found 2 finance reports"),
+            (1, 0, "found 1 receipt"), (3, 2, "found 3 receipts and 2 finance reports"),
+        ):
+            self.handler.successful = receipts
+            self.handler.finance.counts["saved"] = reports
+            self.handler.send_notification(unattended=True)
+            payload = self.http.call_args.kwargs["json"]
+            self.assertEqual(payload["subject"], "Receipt Scraper: " + expected)
+            self.assertIn("Finance reports</h2>", payload["html"])
+            self.assertNotIn("Finance reports saved=", payload["html"])
+        self.handler.finance.errors.append(("id<1>", "Download", "Invalid PDF password"))
+        self.handler.finance.counts["failed"] = 1
+        self.handler.send_notification(unattended=True)
+        payload = self.http.call_args.kwargs["json"]
+        self.assertIn("(1 error)", payload["subject"])
+        self.assertIn("id&lt;1&gt;", payload["html"])
+        self.assertIn("Stopped early: no", payload["text"])
+        for part in ("text", "html"):
+            self.assertIn("Invalid PDF password", payload[part])
 
     def test_optional_tables_escape_fields_and_include_links(self):
         self.handler.date_parts = ["after:2026/01/01", "before:2026/02/01"]

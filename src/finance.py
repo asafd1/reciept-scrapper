@@ -1,4 +1,5 @@
 ﻿"""Collect pension reports using a dedicated Gmail label and Drive tree."""
+from dataclasses import dataclass, field
 import hashlib
 import io
 import re
@@ -12,7 +13,7 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 
 from src.gmail.processor import EmailMessage, EmailProcessor
-from src.secrets.connection import get_secret
+from src.secrets.connection import ConnectionCheckError, get_secret
 from src.storage.drive import DriveStorage, _escape
 from src.vendors.engine import VendorEngine
 from src.vendors.network import _ManualRedirectSession, bounded_request, validate_url
@@ -35,22 +36,22 @@ def match_report(registry, message):
     named = [vendor for vendor in matches if vendor.match.sender_names]
     choices = named or matches
     if len(choices) > 1:
-        raise ValueError("Ambiguous broker")
+        raise ReportError("Ambiguous broker")
     return choices[0] if choices else None
 
 
 def recipient_for(message, vendor):
     if not vendor.recipient_pattern:
-        raise ValueError("Missing vendor recipient pattern")
+        raise ReportError("Missing vendor recipient pattern")
     text = BeautifulSoup(message.get_body(), "html.parser").get_text(" ", strip=True)
     names = re.findall(vendor.recipient_pattern, text)
     if len(names) != 1:
-        raise ValueError("Missing or ambiguous greeting")
+        raise ReportError("Missing or ambiguous greeting")
     name = _normalized_name(names[0])
     matches = [alias for alias, person in vendor.recipients.items()
                if any(_normalized_name(item) == name for item in person.greeting_names)]
     if len(matches) != 1:
-        raise ValueError("Unknown or ambiguous recipient")
+        raise ReportError("Unknown or ambiguous recipient")
     return matches[0]
 
 
@@ -61,7 +62,7 @@ def folder(storage, parent, name, preview=False):
         f"trashed = false and '{_escape(parent)}' in parents and name = '{_escape(name)}' "
         "and mimeType = 'application/vnd.google-apps.folder'")
     if len(matches) > 1:
-        raise ValueError("Ambiguous folder")
+        raise ReportError("Ambiguous folder")
     if matches:
         return matches[0]["id"]
     if not preview:
@@ -72,7 +73,7 @@ def check_parent(drive, parent, forbidden):
     while parent:
         item = drive.files().get(fileId=parent, fields="id,parents,trashed,mimeType").execute()
         if item["id"] == forbidden or item.get("trashed") or item["mimeType"] != "application/vnd.google-apps.folder":
-            raise ValueError("Invalid finance destination")
+            raise ReportError("Invalid finance destination")
         parent = next(iter(item.get("parents", [])), None)
 
 
@@ -148,7 +149,7 @@ def archive(storage, root, vendor, alias, message, period, cfg):
             raise ReportError("Invalid PDF password")
     if not pdf.is_encrypted or secret:
         if not len(pdf.pages):
-            raise ValueError("Empty report")
+            raise ReportError("Empty report")
     digest = hashlib.sha256(data).hexdigest()
     if any((item.get("appProperties") or {}).get("financeHash") == digest for item in files):
         return "duplicate"
@@ -169,23 +170,50 @@ def validate_recipients(vendor):
     names = set()
     for alias, person in vendor.recipients.items():
         if not re.fullmatch(r"[\w -]+", alias) or not alias.strip():
-            raise ValueError("Invalid recipient alias")
+            raise ReportError("Invalid recipient alias")
         for value in person.greeting_names:
             name = _normalized_name(value)
             if not name or name in names:
-                raise ValueError("Invalid greeting mapping")
+                raise ReportError("Invalid greeting mapping")
             names.add(name)
 
 
+@dataclass
+class FinanceResult:
+    counts: dict[str, int] = field(default_factory=lambda: dict(saved=0, duplicate=0, preview=0, failed=0))
+    errors: list[tuple[str, str, str]] = field(default_factory=list)
+
+    def summary(self):
+        return "Finance reports " + ", ".join(f"{k}={v}" for k, v in self.counts.items())
+
+
 def collect(client, cfg, preview=False, limit=None):
+    result = FinanceResult()
+    try:
+        _collect(client, cfg, preview, limit, result)
+    except Exception as exc:
+        result.errors.append(("Batch", "Setup or search", failure_reason(exc)))
+        result.counts["failed"] += 1
+    return result
+
+
+def failure_reason(exc):
+    if isinstance(exc, ReportError):
+        return str(exc)
+    if isinstance(exc, ConnectionCheckError):
+        return "Check Bitwarden access and the configured secret name"
+    return type(exc).__name__
+
+
+def _collect(client, cfg, preview, limit, result):
     settings = cfg.finance_reports
     if settings.processed_label.casefold() == cfg.email.processed_label.casefold():
-        raise ValueError("Choose a distinct finance label")
+        raise ReportError("Choose a distinct finance label")
     registry = VendorRegistry(str(RECIPES))
     for vendor in registry.vendors.values():
         validate_recipients(vendor)
     if not any(vendor.recipients for vendor in registry.vendors.values()):
-        raise ValueError("Configure recipients in the finance vendor recipe")
+        raise ReportError("Configure recipients in the finance vendor recipe")
     storage = DriveStorage(client, cfg)
     target = settings.folder
     check_parent(client.drive, target.parent_id, cfg.drive.base_folder_id)
@@ -201,11 +229,13 @@ def collect(client, cfg, preview=False, limit=None):
                                               "mark_as_processed": True})}))
     processor.strict_errors = True
     ids = list(candidates(client, settings))
-    counts = dict(saved=0, duplicate=0, preview=0, failed=0)
+    counts = result.counts
     messages = client.gmail.users().messages()
     for mid in ids[:limit]:
+        stage = "Read Gmail message"
         try:
             message = EmailMessage(messages.get(userId="me", id=mid, format="full").execute())
+            stage = "Match vendor and recipient"
             vendor = match_report(registry, message)
             if vendor is None or not vendor.recipients:
                 continue
@@ -216,11 +246,13 @@ def collect(client, cfg, preview=False, limit=None):
                 click.echo(f"{target.name}/{period[:4]}/{vendor.name}/{alias}/{period} - {message.get_subject()}.pdf")
                 counts["preview"] += 1
                 continue
+            stage = "Download and archive PDF"
             outcome = archive(storage, root, vendor, alias, message, period, cfg)
             counts[outcome] += 1
+            stage = "Apply Gmail label"
             processor.mark_message_as_processed(mid)
         except Exception as exc:
             counts["failed"] += 1
-            detail = str(exc) if isinstance(exc, ReportError) else type(exc).__name__
+            detail = failure_reason(exc)
+            result.errors.append((mid, stage, detail))
             click.echo(f"Finance message {mid} requires review ({detail})", err=True)
-    return "Finance reports " + ", ".join(f"{k}={v}" for k, v in counts.items()), counts["failed"]

@@ -73,6 +73,7 @@ class ErrorHandler:
         self.date_parts = None
         self.identity_alerts = {}
         self.warnings = []
+        self.finance = None
 
     def record_new_sender(self, message):
         address = parseaddr(message.get_from())[1].strip().casefold()
@@ -181,10 +182,17 @@ class ErrorHandler:
         if critical_error:
             subject = "Receipt Scraper: Critical Error"
         else:
-            result = f"found {self.successful} receipts" if self.successful else "no receipts found"
+            items = []
+            if self.successful:
+                items.append(f"{self.successful} receipt{'s' if self.successful != 1 else ''}")
+            reports = self.finance.counts["saved"] if self.finance else 0
+            if reports:
+                items.append(f"{reports} finance report{'s' if reports != 1 else ''}")
+            result = "found " + " and ".join(items) if items else "no items found"
             subject = f"Receipt Scraper: {result}"
-            if self.failed:
-                subject += f" ({self.failed} errors)"
+            errors = self.failed + (len(self.finance.errors) if self.finance else 0)
+            if errors:
+                subject += f" ({errors} error{'s' if errors != 1 else ''})"
         body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
         filters = f"Gmail date filters: {self._range_text()}"
         body = f"{filters}\n\n" + body
@@ -287,6 +295,9 @@ class ErrorHandler:
 
     def _details_text(self) -> str:
         lines = []
+        if self.finance:
+            lines.append(self.finance.summary())
+            lines.extend(f"Finance {mid} | {stage} | {reason}" for mid, stage, reason in self.finance.errors)
         if self.saved:
             lines.append("\nSaved:")
             for sender, subject, received, vendor, filename, file_id in self.saved:
@@ -333,6 +344,12 @@ class ErrorHandler:
 
         if counts:
             table("", counts.keys(), [[str(v).capitalize() for v in counts.values()]])
+        if self.finance:
+            totals = self.finance.counts
+            table("Finance reports", [key.title() for key in totals], [[str(v) for v in totals.values()]])
+            if self.finance.errors:
+                table("Finance errors", ("Message ID", "Step", "Reason"),
+                      [[html.escape(value) for value in row] for row in self.finance.errors])
         for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("=== Receipt Scraper") or line == "---":
@@ -428,6 +445,8 @@ class ErrorHandler:
         lines = [f"<b>Time range</b> · {self._telegram_range()}",
                  f"{marker} <b>Saved receipts</b> · {saved}"]
         errors = self.failed + self.bill_import_failures + int(bool(critical_error))
+        if self.finance:
+            errors += len(self.finance.errors)
         if errors:
             lines.append(f"🔴 <b>Errors</b> · {errors}")
         payload = {"chat_id": self.cfg.notifications.telegram.chat_id,
