@@ -78,8 +78,10 @@ class VendorTests(unittest.TestCase):
 
     def test_discovery_confirmation_defaults_to_yes(self):
         with patch("src.main.sys.stdin.isatty", return_value=True), \
-             patch("src.main.click.confirm", return_value=True) as confirm:
+             patch("src.main.click.confirm", return_value=True) as confirm, \
+             patch("src.main.click.echo") as echo:
             self.assertTrue(_approve_discovery(message(), None, ["example.com"]))
+        echo.assert_any_call("Found a new vendor on sender domain: example.com")
         self.assertTrue(confirm.call_args.kwargs["default"])
 
     def test_message_has_one_numbered_divider_across_discovery_prompts(self):
@@ -107,6 +109,11 @@ class VendorTests(unittest.TestCase):
              patch("src.main.extract_attachments", return_value=[]):
             _run(processor, Mock(), ErrorHandler(self.cfg), self.cfg, False, resolver, config_path="unused")
             text = output[0].getvalue().decode()
+        self.assertIn("Found 2 messages in 1 thread", text)
+        self.assertLess(text.index("1 of 2"), text.index("------ 1 -------"))
+        self.assertLess(text.index("Skipped: no receipt found"), text.index("2 of 2"))
+        self.assertLess(text.index("2 of 2"), text.index("------ 2 -------"))
+        self.assertIn("1 message from 1 domain", text)
         self.assertEqual(text.count("------ 1 -------"), 1)
         self.assertEqual(text.count("------ 2 -------"), 1)
         self.assertEqual(text.count("\u05dd\u05d5\u05dc\u05e9 <billing@example.com> | Invoice |"), 1)
@@ -116,6 +123,34 @@ class VendorTests(unittest.TestCase):
         self.assertIn("New sender domain", second)
         self.assertIn("Skipped: sender not included", second)
         resolver.resolve.assert_called_once()
+
+    def test_sender_review_follows_all_approved_messages_even_in_shared_thread(self):
+        first = message()
+        second = message("m2")
+        pending = message("m3", sender="Hotel <booking@hotel.example>")
+        processor, storage, resolver = Mock(), Mock(), Mock()
+        processor.get_receipt_threads.side_effect = [
+            [{"thread_id": "t1", "messages": [first]}, {"thread_id": "t2", "messages": [second]}],
+            [{"thread_id": "t1", "messages": [pending]}],
+        ]
+        storage.save_receipt.return_value = ("invoice_2.pdf", "file-id")
+        attachment = {"name": "original.pdf", "content_type": "application/pdf", "data": PDF}
+        with CliRunner().isolation() as output, \
+             patch("src.main.sys.stdin.isatty", return_value=True), \
+             patch("src.main.click.prompt", return_value="include"), \
+             patch("src.main.save_sender_decision"), \
+             patch("src.main.extract_attachments", side_effect=[[], [], [attachment]]):
+            resolver.resolve.return_value = []
+            _run(processor, storage, ErrorHandler(self.cfg), self.cfg, False, resolver, config_path="unused")
+            text = output[0].getvalue().decode()
+        self.assertIn("Found 3 messages in 2 threads", text)
+        self.assertLess(text.index("------ 2 -------"), text.index("2 of 2"))
+        self.assertLess(text.index("2 of 2"), text.index("------ 3 -------"))
+        self.assertIn("Included sender domain: hotel.example", text)
+        self.assertIn("Found PDF attachment: original.pdf", text)
+        self.assertIn("Saved: 2026/hotel.example/invoice_2.pdf", text)
+        self.assertIn("Used the sender domain for filing. No vendor recipe was needed.", text)
+        self.assertEqual(resolver.resolve.call_count, 2)
 
     def test_dynamic_recipe_uses_each_message_not_sample_url(self):
         with patch("src.vendors.engine.download_pdf", return_value=PDF) as download:
@@ -543,7 +578,11 @@ class VendorTests(unittest.TestCase):
     def test_approved_discovery_returns_receipt_for_same_message(self):
         with patch("src.vendors.service.VendorLearner") as learner:
             learner.return_value.learn.return_value = (recipe(), [{"data": PDF}], Path("example.yaml"))
-            self.assertEqual(ReceiptResolver(self.cfg, Mock(return_value=True), vendor_identity=lambda msg: {"vendor_id": "example", "vendor_name": "Example"}).resolve(message()), [{"data": PDF}])
+            saved = Mock()
+            resolver = ReceiptResolver(self.cfg, Mock(return_value=True), on_recipe_saved=saved,
+                                       vendor_identity=lambda msg: {"vendor_id": "example", "vendor_name": "Example"})
+            self.assertEqual(resolver.resolve(message()), [{"data": PDF}])
+            saved.assert_called_once_with(Path("example.yaml"))
             learner.return_value.learn.assert_called_once()
 
     def test_no_attachment_filter_when_vendor_or_discovery_enabled(self):

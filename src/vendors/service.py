@@ -19,11 +19,12 @@ class DiscoveryDeclined(DiscoveryRequired):
 
 class ReceiptResolver:
     def __init__(self, cfg, approve, allow_discovery=True, vendor_identity=None, approve_host=None,
-                 review_amendment=None):
+                 review_amendment=None, on_recipe_saved=None):
         self.cfg, self.approve, self.allow_discovery = cfg, approve, allow_discovery
         self.vendor_identity = vendor_identity
         self.approve_host = approve_host
         self.review_amendment = review_amendment
+        self.on_recipe_saved = on_recipe_saved
         self.registry = VendorRegistry(cfg.vendors.directory) if cfg.vendors.enabled else None
         self.engine = VendorEngine(cfg)
 
@@ -59,6 +60,8 @@ class ReceiptResolver:
             raise DiscoveryRequired(f"Discovery failed for message {message.id}: {exc}") from exc
         if path is not None:
             logger.info("Verified vendor config saved: %s", path)
+            if self.on_recipe_saved:
+                self.on_recipe_saved(path)
         return attachments
 
     def resolve(self, message, dry_run=False):

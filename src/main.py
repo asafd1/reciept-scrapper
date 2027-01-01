@@ -105,7 +105,8 @@ def process(config: str, dry_run: bool, limit: int | None, verbose: bool, discov
     error_handler = ErrorHandler(cfg)
     processor = EmailProcessor(client, cfg)
     resolver = ReceiptResolver(cfg, _approve_discovery, allow_discovery=discovery, vendor_identity=_review_vendor_identity,
-                               approve_host=_approve_discovery_host, review_amendment=_review_vendor_amendment)
+                               approve_host=_approve_discovery_host, review_amendment=_review_vendor_amendment,
+                               on_recipe_saved=_show_saved_recipe)
 
     critical_error: Exception | None = None
     try:
@@ -352,19 +353,29 @@ def test_gmail(config: str, verbose: bool) -> None:
 # Core workflow
 # ---------------------------------------------------------------------------
 
+def _show_saved_recipe(path):
+    click.echo(f"Saved vendor recipe: {path.name}")
+
+
+def _sender_domain(sender):
+    return parseaddr(sender)[1].strip().casefold().rpartition("@")[2]
+
+
 def _approve_discovery(message, vendor, hosts) -> bool | None:
     if vendor:
         click.echo(f"Known vendor: {vendor.display_name or vendor.name} ({vendor.id})")
         if matching_flow(vendor, message) is None:
-            click.echo("This message is outside the vendor's saved rules. Discovery will look for an additional rule and download flow.")
+            click.echo("This email doesn't match the saved rules. Discovery will try to add a rule for this format.")
         else:
-            click.echo("Discovery will look for a working download flow for this vendor.")
+            click.echo("The saved download steps didn't retrieve a PDF. Discovery will try to fix them.")
+        click.echo("You'll review the changes before saving.")
     else:
-        click.echo("Discovery will try to learn a new vendor.")
+        domain = _sender_domain(message.get_from())
+        click.echo(f"Found a new vendor on sender domain: {domain}" if domain else "Found a new vendor.")
     click.echo("Discovery will send this email body and browser observations to Codex using your ChatGPT login "
                "and use a browser to inspect receipt links.")
     click.echo("Approved network hosts: " + ", ".join(hosts))
-    click.echo("A config is saved only after a fresh replay downloads a valid PDF.")
+    click.echo("The vendor recipe is saved only after a fresh attempt downloads a valid PDF.")
     if not sys.stdin.isatty():
         click.echo("Discovery requires an interactive terminal; run python -m src.main process interactively.")
         return None
@@ -492,8 +503,35 @@ def _review_sender(sender, decisions, config_path, cfg):
             key = "include_senders" if choice == "include" else "exclude_senders"
             save_sender_decision(config_path, key, domain)
             getattr(cfg.email, key).append(domain)
+            decision = "Included" if choice == "include" else "Excluded"
+            click.echo(f"{decision} sender domain: {domain}")
         decisions[domain] = choice
     return decisions[domain]
+
+
+def _count_label(count, noun):
+    return f"{count} {noun}{'s' if count != 1 else ''}"
+
+
+def _interactive_threads(approved, candidates, discovery):
+    approved_count = sum(len(thread["messages"]) for thread in approved)
+    pending = [message for thread in candidates for message in thread["messages"]]
+    domains = {_sender_domain(message.get_from()) for message in pending}
+    domains.discard("")
+    thread_ids = {thread["thread_id"] for thread in approved + candidates}
+    click.echo(f"Found {_count_label(approved_count + len(pending), 'message')} in {_count_label(len(thread_ids), 'thread')}")
+    click.echo("\n── 1 of 2 · Process receipts from approved senders ──")
+    click.echo(_count_label(approved_count, "message"))
+    if approved_count and discovery:
+        click.echo("If a receipt needs discovery, you can create a vendor or fix an existing vendor's download steps.")
+    yield from approved
+
+    click.echo("\n── 2 of 2 · Review new senders for approval ──")
+    click.echo(f"{_count_label(len(pending), 'message')} from {_count_label(len(domains), 'domain')}")
+    if pending:
+        click.echo("Include processes matching messages now and in future runs.")
+        click.echo("Exclude ignores the domain. Skip leaves it for later review.")
+    yield from candidates
 
 
 def _run(
@@ -509,40 +547,33 @@ def _run(
     logger = logging.getLogger(__name__)
     resolver = resolver or ReceiptResolver(cfg, _approve_discovery,
         vendor_identity=_review_vendor_identity, approve_host=_approve_discovery_host,
-        review_amendment=_review_vendor_amendment)
+        review_amendment=_review_vendor_amendment, on_recipe_saved=_show_saved_recipe)
     if not unattended:
         click.echo("Starting email processing (dry-mode)" if dry_run else "Starting email processing")
     error_handler.date_parts = build_date_range_query(cfg.email.time_range)
     processor.date_parts = error_handler.date_parts
-    threads = processor.get_receipt_threads()
-    candidates = []
+    approved = processor.get_receipt_threads()
     if not unattended and config_path and sys.stdin.isatty():
         candidates = processor.get_receipt_threads(review=True)
-    candidate_ids = {message.id for thread in candidates for message in thread["messages"]}
-    if candidates:
-        by_id = {thread["thread_id"]: thread for thread in threads}
-        for thread in candidates:
-            if thread["thread_id"] in by_id:
-                by_id[thread["thread_id"]]["messages"].extend(thread["messages"])
-            else:
-                by_id[thread["thread_id"]] = thread
-        threads = list(by_id.values())
-    if not unattended:
-        count = sum(len(thread["messages"]) for thread in threads)
-        click.echo(f"Found {len(threads)} threads / {count} messages")
-    logger.info("Processing %d thread(s)", len(threads))
-
-    if not threads:
-        if unattended:
+        discovery = not dry_run and cfg.vendors.enabled and cfg.discovery.enabled and resolver.allow_discovery
+        threads = _interactive_threads(approved, candidates, discovery)
+        total = len(approved) + len(candidates)
+    else:
+        threads = approved
+        total = len(approved)
+        if not unattended:
+            count = sum(len(thread["messages"]) for thread in approved)
+            click.echo(f"Found {total} threads / {count} messages")
+        elif not approved:
             click.echo("No emails found matching the configured criteria.")
-        return
+    logger.info("Processing %d thread(s)", total)
 
     message_number = 0
     sender_decisions = {}
     for idx, thread in enumerate(threads, 1):
         thread_id = thread["thread_id"]
         messages: list[EmailMessage] = thread["messages"]
-        logger.info("--- Thread %d/%d (id=%s) ---", idx, len(threads), thread_id)
+        logger.info("--- Thread %d/%d (id=%s) ---", idx, total, thread_id)
 
         try:
             for message in messages:
@@ -555,7 +586,7 @@ def _run(
                     if not unattended:
                         click.echo("Skipped: sender excluded")
                     continue
-                if message.id in candidate_ids:
+                if idx > len(approved):
                     choice = _review_sender(sender, sender_decisions, config_path, cfg)
                     if choice != "include":
                         click.echo("Skipped: sender excluded" if choice == "exclude" else "Skipped: sender not included")
@@ -577,6 +608,13 @@ def _run(
                                                                     parseaddr(sender)[1], subject)
                     # 1. Try standard attachments first
                     attachments = extract_attachments(message, processor, cfg)
+                    direct_attachment = bool(attachments)
+                    if direct_attachment and not unattended:
+                        for attachment in attachments:
+                            name = " ".join((attachment.get("name") or "attachment").split())
+                            is_pdf = attachment.get("content_type") == "application/pdf" or name.lower().endswith(".pdf")
+                            kind = "PDF " if is_pdf else ""
+                            click.echo(f"Found {kind}attachment: {name}")
 
                     # 2. Fall back to custom extraction
                     if not attachments:
@@ -591,6 +629,7 @@ def _run(
 
                     # Reload after discovery so learned metadata also applies to attachments.
                     vendor = VendorRegistry(cfg.vendors.directory).match(message) if cfg.vendors.enabled else None
+                    explained_filing = False
                     for attachment_index, attachment in enumerate(attachments):
                         try:
                             receipt = prepare_receipt(attachment, message, cfg, vendor, attachment_index)
@@ -625,6 +664,12 @@ def _run(
                             message_saved = True
                             if message_complete:
                                 result = "Saved"
+                            if not unattended:
+                                click.echo(f"Saved: {receipt.date.year}/{receipt.vendor_name}/{filename}")
+                                if (direct_attachment and not vendor and not explained_filing
+                                        and receipt.vendor_name == _sender_domain(sender)):
+                                    click.echo("Used the sender domain for filing. No vendor recipe was needed.")
+                                    explained_filing = True
 
                         except Exception as exc:
                             message_complete = False
@@ -665,7 +710,7 @@ def _run(
                         raise RuntimeError("Circuit breaker: too many consecutive errors")
 
                 finally:
-                    if not unattended:
+                    if not unattended and result != "Saved":
                         click.echo(result)
 
                 if unattended and message_saved and message_complete and not dry_run:
