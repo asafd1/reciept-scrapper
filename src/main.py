@@ -160,6 +160,9 @@ def _process_unattended(config, dry_run, limit, verbose):
         if bill_data_dir and not dry_run:
             phase = "bill import"
             bill_sync_failed = _check_recurring_bills(client.drive, cfg, Path(bill_data_dir), handler)
+        if cfg.notifications.send_notifications:
+            phase = "sender review"
+            _collect_new_senders(processor, handler)
     except ConnectionCheckError as exc:
         diagnostic = str(exc)
         logging.getLogger(__name__).error("%s", diagnostic)
@@ -205,6 +208,7 @@ def _check_recurring_bills(drive, cfg, data_dir, handler) -> bool:
         store.record_sync(failed)
         logger.info("Bill import: %s imported, %s unchanged, %s failed", imported, unchanged, failed)
         if failed:
+            handler.bill_import_failures = failed
             handler.warnings.append(f"Warning: {failed} Drive bill PDF(s) failed to import. Check service logs.")
         handler.warnings.extend(recurring_bill_warnings(store.report_rows(), store.vendor_names(), limits, date.today()))
     return bool(failed)
@@ -468,6 +472,12 @@ def _offer_sender_blacklist(sender, config_path, cfg):
         if domain not in cfg.email.exclude_senders:
             cfg.email.exclude_senders.append(domain)
         click.echo(f"Added {domain} to the sender blacklist.")
+
+
+def _collect_new_senders(processor, handler):
+    for thread in processor.get_receipt_threads(review=True, metadata_only=True):
+        for message in thread["messages"]:
+            handler.record_new_sender(message)
 
 
 def _review_sender(sender, decisions, config_path, cfg):

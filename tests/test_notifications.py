@@ -92,9 +92,10 @@ class NotificationTests(unittest.TestCase):
         self.assertIn('<h1 style=', body)
         self.assertIn('font-family:Arial', body)
         self.assertNotIn('<pre>', body)
-        self.assertIn("Saved: 3", body)
-        self.assertIn("Duplicates: 2", body)
-        self.assertIn("Failed: 2", body)
+        self.assertEqual(body.count("<table"), 1)
+        self.assertRegex(body, r">Scanned</th>.*>Saved</th>.*>Duplicates</th>.*>Unresolved</th>.*>Failed</th>.*>Stopped early</th>")
+        self.assertRegex(body, r">0</td>.*>3</td>.*>2</td>.*>0</td>.*>2</td>.*>No</td>")
+        self.assertNotIn("Saved: 3", body)
 
     def test_unattended_email_lists_discovery_once_and_highlights_warnings(self):
         self.handler.unresolved = [("msg1", "A", "First invoice", "date"),
@@ -106,8 +107,8 @@ class NotificationTests(unittest.TestCase):
         for body in (payload["text"], payload["html"]):
             for value in ("msg1", "msg2", command):
                 self.assertEqual(body.count(value), 1)
-            self.assertLess(body.index("Discovery Needed"), body.index(command))
-            self.assertLess(body.index(command), body.index("msg1"))
+            self.assertLess(body.index("Unresolved Receipts From Approved Senders"), body.index("msg1"))
+            self.assertLess(body.index("msg2"), body.index(command))
         self.assertIn("Warning: could not read <bill>.pdf", payload["text"])
         self.assertRegex(payload["html"],
                          r'<p style="[^"]*background:#fff4ce[^"]*"><strong>Warning: could not read &lt;bill&gt;\.pdf</strong>')
@@ -229,10 +230,36 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(self.http.call_args.args, ("https://api.telegram.org/bot123456:mock-token/sendMessage",))
         request = self.http.call_args.kwargs
         self.assertEqual(request["json"]["chat_id"], -1001234567890)
-        self.assertIn("Receipt Scraper: Critical Error", request["json"]["text"])
-        self.assertIn("Stopped during Google authentication.", request["json"]["text"])
+        self.assertEqual(request["json"]["parse_mode"], "HTML")
+        self.assertEqual(request["json"]["text"], "<b>Time range</b> · Unavailable\n"
+                         "🔘 <b>Saved receipts</b> · 0\n🔴 <b>Errors</b> · 3")
+        self.assertNotIn("reply_markup", request["json"])
         self.assertEqual(request["timeout"], 12)
         self.assertFalse(request["allow_redirects"])
+
+    def test_telegram_copy_button_only_for_pending_review(self):
+        self.cfg.notifications.email.to_email = ""
+        self.cfg.notifications.telegram.chat_id = "@receipts"
+        self.key.return_value = "123456:mock-token"
+        self.response.json.return_value = {"ok": True}
+        self.handler.date_parts = ["after:2026/11/17", "before:2027/01/02"]
+        self.handler.failed = 0
+        self.handler.saved.append(("sender", "private subject", "date", "vendor", "file", "id"))
+        for unresolved, pending in [(False, False), (True, False), (False, True), (True, True)]:
+            with self.subTest(unresolved=unresolved, pending=pending):
+                self.handler.unresolved = [("id", "sender", "subject", "date")] if unresolved else []
+                self.handler.new_senders = {"example.org": (1, "subject", "date")} if pending else {}
+                self.assertTrue(self.handler.send_notification(unattended=True))
+                payload = self.http.call_args.kwargs["json"]
+                self.assertEqual(payload["text"], "<b>Time range</b> · Nov 17, 2026 – Jan 1, 2027\n"
+                                 "🟢 <b>Saved receipts</b> · 1")
+                if unresolved or pending:
+                    self.assertEqual(payload["reply_markup"]["inline_keyboard"], [[{
+                        "text": "Discovery required · 📋 Copy Command",
+                        "copy_text": {"text": "python -m src.main process"},
+                    }]])
+                else:
+                    self.assertNotIn("reply_markup", payload)
 
     def test_telegram_and_resend_are_independent(self):
         self.cfg.notifications.telegram.chat_id = "@receipts"
@@ -249,7 +276,7 @@ class NotificationTests(unittest.TestCase):
                 self.assertIn("Failed to send", " ".join(logs.output))
         self.assertEqual(self.http.call_count, 4)
 
-    def test_telegram_rejection_is_sanitized_and_long_summary_is_truncated(self):
+    def test_telegram_rejection_is_sanitized_and_warnings_are_omitted(self):
         self.cfg.notifications.email.to_email = ""
         self.cfg.notifications.telegram.chat_id = "@receipts"
         self.key.return_value = "123456:mock-token"
@@ -259,8 +286,8 @@ class NotificationTests(unittest.TestCase):
             self.assertFalse(self.handler.send_notification(unattended=True))
         self.assertNotIn("private response", " ".join(logs.output))
         message = self.http.call_args.kwargs["json"]["text"]
-        self.assertLessEqual(len(message), 4096)
-        self.assertIn("Summary truncated.", message)
+        self.assertEqual(len(message.splitlines()), 3)
+        self.assertNotIn("xxxxx", message)
 
     def test_telegram_token_is_redacted_from_http_debug_logs(self):
         http_logger = logging.getLogger("urllib3.connectionpool")

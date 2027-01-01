@@ -43,6 +43,42 @@ class UnattendedTests(unittest.TestCase):
         self.assertNotIn('secret exception', body)
         self.assertNotIn('private body marker', body)
 
+    def test_pending_domains_repeat_without_processing_and_use_latest_subject(self):
+        self.cfg.notifications.send_notifications = True
+        self.cfg.notifications.email.to_email = 'recipient@example.com'
+        self.cfg.email.include_senders = []
+        self.cfg.email.exclude_senders = ['blocked.org']
+        headers = [('a@EXAMPLE.org', 'Old'), ('b@example.org', 'New <invoice>'), ('c@blocked.org', 'Ignored')]
+        messages = [{'id': str(i), 'threadId': str(i), 'internalDate': str(1000000 + i * 1000),
+                     'payload': {'headers': [{'name': 'From', 'value': address},
+                                             {'name': 'Subject', 'value': subject}]}}
+                    for i, (address, subject) in enumerate(headers)]
+        with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), \
+                patch('src.main.GmailClient') as client, patch('src.main.DriveStorage'), \
+                patch('src.main.ReceiptResolver') as resolver, \
+                patch.object(ErrorHandler, '_send_email') as send, patch.dict(os.environ, BILL_DATA_DIR='', STATE_DIRECTORY=''):
+            api = client.return_value.gmail.users.return_value.messages.return_value
+            api.list.return_value.execute.return_value = {'messages': messages}
+            api.get.return_value.execute.side_effect = messages * 3
+            for _ in range(3):
+                result = CliRunner().invoke(cli, ['process', '--unattended'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                if send.call_count == 2:
+                    self.cfg.email.exclude_senders.append('example.org')
+            resolver.return_value.resolve.assert_not_called()
+            api.modify.assert_not_called()
+            self.assertTrue(all(call.kwargs['format'] == 'metadata' for call in api.get.call_args_list))
+            self.assertEqual(send.call_count, 3)
+            for call in send.call_args_list[:2]:
+                _, _, plain, markup = call.args
+                self.assertIn('Scanned: 0', plain)
+                self.assertIn('example.org | 2 message(s) | New <invoice>', plain)
+                self.assertIn('New &lt;invoice&gt;', markup)
+                self.assertEqual(markup.count('example.org'), 1)
+                self.assertNotIn('blocked.org', markup)
+                self.assertLess(markup.index('New Senders'), markup.index('python -m src.main process'))
+            self.assertNotIn('New Senders', send.call_args.args[-1])
+
     def test_unattended_sends_once_after_startup_failure(self):
         with patch('src.main.load_config', return_value=self.cfg), patch('src.main._setup_logging'), patch('src.main.VendorRegistry'), patch('src.main.GmailClient') as client, patch.object(ErrorHandler, 'send_notification', return_value=True) as notify:
             client.return_value.authenticate.side_effect = RuntimeError('sensitive')

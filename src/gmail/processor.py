@@ -122,7 +122,7 @@ class EmailProcessor:
         self.strict_errors = False
         self.date_parts = None
 
-    def get_receipt_threads(self, review: bool = False) -> list[dict]:
+    def get_receipt_threads(self, review: bool = False, *, metadata_only: bool = False) -> list[dict]:
         """
         Search individual messages, then group the matches by thread.
         The limit bounds matching messages, and thus also bounds threads.
@@ -152,10 +152,11 @@ class EmailProcessor:
         stubs = response.get("messages", [])
         logger.info("Found %d matching message(s)", len(stubs))
         threads = {}
+        options = {"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]} if metadata_only else {"format": "full"}
         for stub in stubs:
             try:
                 raw = self.client.gmail.users().messages().get(
-                    userId="me", id=stub["id"], format="full").execute()
+                    userId="me", id=stub["id"], **options).execute()
                 message = EmailMessage(raw)
                 included = self.cfg.email.include_senders
                 if review:

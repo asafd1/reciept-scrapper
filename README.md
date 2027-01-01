@@ -383,8 +383,9 @@ Summaries include Gmail date filters, scanned messages, saved files, duplicates,
 and failures. When applicable, tables list saved files with Drive links and messages
 that need discovery. Received dates use Gmail timestamps in UTC when available;
 otherwise the email Date header is shown. Date filters are reported as used.
-Telegram sends the summary as plain text and truncates messages over 4,096
-characters. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
+Telegram shows the search range, saved receipt count, and any errors. When
+unresolved receipts or new senders need review, the [copy button](https://core.telegram.org/bots/api#copytextbutton)
+copies `python -m src.main process`.
 
 ### Processing commands
 
@@ -399,7 +400,10 @@ Interactive manual runs search separately for unknown senders and offer to inclu
 exclude, or skip each sender domain. Decisions are saved to the selected configuration,
 including during dry runs. Newly included messages are processed in that run.
 Declining discovery offers to add the sender's domain to `email.exclude_senders`.
-Unattended and noninteractive runs process approved senders only. An excluded parent
+Unattended and noninteractive runs process approved senders only. Each unattended
+notification lists matching unknown domains under **New Senders**, with a message
+count and the latest subject and received date. Skipped and unreviewed domains
+appear again while they match the review search and its run limit. An excluded parent
 domain prevents its subdomains from appearing in review; add an approved subdomain
 to the whitelist directly. Matching messages still need a PDF attachment or vendor flow.
 

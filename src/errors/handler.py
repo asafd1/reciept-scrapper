@@ -8,7 +8,7 @@ import logging
 import re
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Optional
@@ -16,12 +16,13 @@ from typing import Optional
 import requests
 
 from config.config_schema import AppConfig
+from src.utils.date_utils import parse_gmail_date_string
 from src.secrets.connection import ConnectionCheckError, get_secret
 
 logger = logging.getLogger(__name__)
 _TELEGRAM_TOKEN_PATTERN = r"[0-9]+:[A-Za-z0-9_-]+"
-_TELEGRAM_MESSAGE_LIMIT = 4096
 _DISCOVERY_COMMAND = "python -m src.main process"
+_UNRESOLVED_TITLE = "Unresolved Receipts From Approved Senders"
 
 
 def _redact_telegram_token(record: logging.LogRecord) -> bool:
@@ -60,16 +61,43 @@ class ErrorHandler:
         self.total_processed = 0
         self.successful = 0
         self.failed = 0
+        self.bill_import_failures = 0
         self.skipped = 0
         self.consecutive_errors = 0
         self.errors: list[ErrorRecord] = []
         self.scanned = 0
         self.duplicates = 0
         self.unresolved = []
+        self.new_senders = {}
         self.saved = []
         self.date_parts = None
         self.identity_alerts = {}
         self.warnings = []
+
+    def record_new_sender(self, message):
+        address = parseaddr(message.get_from())[1].strip().casefold()
+        if "@" not in address:
+            return
+        domain = address.rsplit("@", 1)[1]
+        if not domain:
+            return
+        received = message.get_received_date()
+        count, subject, latest = self.new_senders.get(domain, (0, "", ""))
+        if not count or received > latest:
+            subject, latest = message.get_subject(), received
+        self.new_senders[domain] = (count + 1, subject, latest)
+
+    def _sender_rows(self):
+        return sorted(((domain, *values) for domain, values in self.new_senders.items()),
+                      key=lambda row: row[3], reverse=True)
+
+    def _review_prompt(self):
+        actions = []
+        if self.unresolved:
+            actions.append("resolve the unresolved receipt(s)")
+        if self.new_senders:
+            actions.append("include/exclude the new sender domains")
+        return "Run this once to " + " and ".join(actions) + ":"
 
     def record_identity_alert(self, vendor, sender, subject):
         key = (vendor, sender)
@@ -158,13 +186,19 @@ class ErrorHandler:
             if self.failed:
                 subject += f" ({self.failed} errors)"
         body = self._unattended_body(critical_error) if unattended else self._build_body(critical_error)
-        body = f"Gmail date filters: {self._range_text()}\n\n" + body
+        filters = f"Gmail date filters: {self._range_text()}"
+        body = f"{filters}\n\n" + body
         text_body = body + self._details_text()
 
         accepted = False
         if recipient:
             try:
-                self._send_email(recipient, subject, text_body, self._details_html(body))
+                if unattended:
+                    notes = "\n".join([filters, *self._unattended_notes(critical_error)])
+                    html_body = self._details_html(notes, self._counts(critical_error))
+                else:
+                    html_body = self._details_html(body)
+                self._send_email(recipient, subject, text_body, html_body)
                 logger.info("[ErrorHandler] Notification accepted by Resend for %s", recipient)
                 accepted = True
             except NotificationError as exc:
@@ -174,7 +208,7 @@ class ErrorHandler:
 
         if telegram_configured:
             try:
-                self._send_telegram(f"{subject}\n\n{text_body}")
+                self._send_telegram(critical_error)
                 logger.info("[ErrorHandler] Notification accepted by Telegram")
                 accepted = True
             except NotificationError as exc:
@@ -184,21 +218,29 @@ class ErrorHandler:
 
         return accepted
 
+    def _counts(self, critical_error):
+        return {"Scanned": self.scanned, "Saved": self.successful, "Duplicates": self.duplicates,
+                "Unresolved": len(self.unresolved), "Failed": self.failed,
+                "Stopped early": "yes" if critical_error else "no"}
+
     def _unattended_body(self, critical_error: Optional[Exception]) -> str:
-        lines = ["Receipt Scraper unattended run", f"Scanned: {self.scanned}",
-                 f"Saved: {self.successful}", f"Duplicates: {self.duplicates}",
-                 f"Unresolved: {len(self.unresolved)}", f"Failed: {self.failed}",
-                 f"Stopped early: {'yes' if critical_error else 'no'}"]
+        lines = ["Receipt Scraper unattended run"]
+        lines.extend(f"{name}: {value}" for name, value in self._counts(critical_error).items())
+        lines.extend(self._unattended_notes(critical_error))
+        return "\n".join(lines)
+
+    def _unattended_notes(self, critical_error):
+        lines = []
         if critical_error:
             phase = str(critical_error)
-            if phase not in {"configuration", "Google authentication", "Drive validation", "message processing", "bill import"}:
+            if phase not in {"configuration", "Google authentication", "Drive validation", "message processing", "sender review", "bill import"}:
                 phase = "processing"
             lines.append(f"Stopped during {phase}.")
         if critical_error or self.failed:
             lines.append("An operational failure occurred; inspect service logs.")
         lines.extend(self.warnings)
         lines.extend(self._identity_alert_lines())
-        return "\n".join(lines)
+        return lines
 
     def _build_body(self, critical_error: Optional[Exception]) -> str:
         lines = ["=== Receipt Scraper Processing Summary ===\n"]
@@ -250,22 +292,47 @@ class ErrorHandler:
             for sender, subject, received, vendor, filename, file_id in self.saved:
                 lines.append(f"  {sender} | {subject} | {received} | {vendor or '?'} | {filename}: https://drive.google.com/file/d/{file_id}/view")
         if self.unresolved:
-            lines.extend(("\n\nDiscovery Needed", f"Run `{_DISCOVERY_COMMAND}` once."))
+            lines.append(f"\n\n{_UNRESOLVED_TITLE}")
             for message_id, sender, subject, received in self.unresolved:
                 lines.append(f"  {sender} | {subject} | {received} | {message_id}")
+        if self.new_senders:
+            lines.append("\n\nNew Senders")
+            for domain, count, subject, received in self._sender_rows():
+                lines.append(f"  {domain} | {count} message(s) | {subject} | {received}")
+        if self.unresolved or self.new_senders:
+            lines.extend(("\n" + self._review_prompt(), _DISCOVERY_COMMAND))
         return "\n".join(lines)
 
-    def _details_html(self, text: str) -> str:
+    def _details_html(self, text: str, counts=None) -> str:
         # Inline styles are supported by common email clients, including Gmail.
+        title = "Receipt Scraper unattended run" if counts else "Receipt Scraper"
         result = [
             '<html><body style="margin:0;padding:24px;background:#f3f5f8;'
             'font-family:Arial,Helvetica,sans-serif;color:#243047">',
             '<div style="max-width:920px;margin:0 auto;background:#ffffff;'
             'border:1px solid #e2e8f0;border-radius:8px;padding:24px">',
-            '<h1 style="margin:0 0 6px;font-size:22px;color:#172554">Receipt Scraper</h1>',
-            '<p style="margin:0 0 20px;color:#64748b;font-size:14px">Processing summary</p>',
+            f'<h1 style="margin:0 0 16px;font-size:22px;color:#172554">{title}</h1>',
         ]
         warning_lines = {line.strip() for warning in self.warnings for line in warning.splitlines()}
+
+        def table(title, headers, rows, intro=""):
+            if title:
+                result.append(f'<h2 style="margin:24px 0 10px;font-size:17px;color:#172554">{title}</h2>')
+            if intro:
+                result.append(f'<p style="margin:0 0 12px;font-size:14px;line-height:1.5">{intro}</p>')
+            result.append('<div style="overflow-x:auto"><table cellpadding="0" cellspacing="0" '
+                          'style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr>')
+            result.extend(f'<th style="padding:10px;border-bottom:2px solid #cbd5e1;'
+                          f'background:#f8fafc">{html.escape(h)}</th>' for h in headers)
+            result.append("</tr></thead><tbody>")
+            for row in rows:
+                result.append("<tr>" + "".join(
+                    f'<td style="padding:10px;border-bottom:1px solid #e2e8f0;'
+                    f'vertical-align:top;overflow-wrap:anywhere">{cell}</td>' for cell in row) + "</tr>")
+            result.append("</tbody></table></div>")
+
+        if counts:
+            table("", counts.keys(), [[str(v).capitalize() for v in counts.values()]])
         for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("=== Receipt Scraper") or line == "---":
@@ -285,20 +352,6 @@ class ErrorHandler:
                 result.append(f'<p style="margin:6px 0;font-size:14px;line-height:1.5;'
                               f'overflow-wrap:anywhere">{safe_line}</p>')
 
-        def table(title, headers, rows, intro=""):
-            result.append(f'<h2 style="margin:24px 0 10px;font-size:17px;color:#172554">{title}</h2>')
-            if intro:
-                result.append(f'<p style="margin:0 0 12px;font-size:14px;line-height:1.5">{intro}</p>')
-            result.append('<div style="overflow-x:auto"><table cellpadding="0" cellspacing="0" '
-                          'style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr>')
-            result.extend(f'<th style="padding:10px;border-bottom:2px solid #cbd5e1;'
-                          f'background:#f8fafc">{html.escape(h)}</th>' for h in headers)
-            result.append("</tr></thead><tbody>")
-            for row in rows:
-                result.append("<tr>" + "".join(
-                    f'<td style="padding:10px;border-bottom:1px solid #e2e8f0;'
-                    f'vertical-align:top;overflow-wrap:anywhere">{cell}</td>' for cell in row) + "</tr>")
-            result.append("</tbody></table></div>")
         if self.saved:
             rows = []
             for sender, subject, received, vendor, filename, file_id in self.saved:
@@ -309,8 +362,15 @@ class ErrorHandler:
         if self.unresolved:
             rows = [[html.escape(str(v)) for v in (sender, subject, received, message_id)]
                     for message_id, sender, subject, received in self.unresolved]
-            table("Discovery Needed", ("Sender", "Subject", "Received date", "Message ID"), rows,
-                  intro=f"Run <code>{_DISCOVERY_COMMAND}</code> once.")
+            table(_UNRESOLVED_TITLE, ("Sender", "Subject", "Received date", "Message ID"), rows)
+        if self.new_senders:
+            rows = [[html.escape(str(value)) for value in row] for row in self._sender_rows()]
+            total = sum(count for count, _, _ in self.new_senders.values())
+            table("New Senders", ("Sender domain", "Messages", "Latest subject", "Received"), rows,
+                  intro=f"{len(rows)} domain{'s' if len(rows) != 1 else ''} · {total} message{'s' if total != 1 else ''}")
+        if self.unresolved or self.new_senders:
+            result.append(f'<p>{self._review_prompt()}</p><pre style="padding:12px;background:#eff6ff">'
+                          f'<code>{_DISCOVERY_COMMAND}</code></pre>')
         result.append("</div></body></html>")
         return "".join(result)
 
@@ -347,7 +407,38 @@ class ErrorHandler:
         except requests.RequestException:
             raise NotificationError("Resend request failed or timed out; notification acceptance could not be confirmed") from None
 
-    def _send_telegram(self, text: str) -> None:
+    def _telegram_range(self):
+        if self.date_parts is None:
+            return "Unavailable"
+        if not self.date_parts:
+            return "All dates"
+        dates = dict(part.split(":", 1) for part in self.date_parts)
+        start = parse_gmail_date_string(dates["after"]) if "after" in dates else None
+        # Gmail's before filter excludes the specified day.
+        end = (parse_gmail_date_string(dates["before"]) - timedelta(days=1)
+               if "before" in dates else datetime.now())
+        end_label = f"{end:%b} {end.day}, {end.year}"
+        if start is None:
+            return f"Through {end_label}"
+        return f"{start:%b} {start.day}, {start.year} – {end_label}"
+
+    def _telegram_payload(self, critical_error):
+        saved = len(self.saved)
+        marker = "🟢" if saved else "🔘"
+        lines = [f"<b>Time range</b> · {self._telegram_range()}",
+                 f"{marker} <b>Saved receipts</b> · {saved}"]
+        errors = self.failed + self.bill_import_failures + int(bool(critical_error))
+        if errors:
+            lines.append(f"🔴 <b>Errors</b> · {errors}")
+        payload = {"chat_id": self.cfg.notifications.telegram.chat_id,
+                   "text": "\n".join(lines), "parse_mode": "HTML"}
+        if self.unresolved or self.new_senders:
+            button = {"text": "Discovery required · 📋 Copy Command",
+                      "copy_text": {"text": _DISCOVERY_COMMAND}}
+            payload["reply_markup"] = {"inline_keyboard": [[button]]}
+        return payload
+
+    def _send_telegram(self, critical_error: Optional[Exception]) -> None:
         settings = self.cfg.notifications.telegram
         try:
             token = get_secret(settings.bot_token_secret, Path(settings.bws_config_file)).strip()
@@ -356,14 +447,10 @@ class ErrorHandler:
         if not re.fullmatch(_TELEGRAM_TOKEN_PATTERN, token):
             raise NotificationError("The BWS Telegram secret must contain a bot token")
 
-        if len(text) > _TELEGRAM_MESSAGE_LIMIT:
-            suffix = "\n\nSummary truncated. See the application logs for details."
-            text = text[:_TELEGRAM_MESSAGE_LIMIT - len(suffix)].rstrip() + suffix
-
         try:
             with requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": settings.chat_id, "text": text},
+                json=self._telegram_payload(critical_error),
                 timeout=settings.timeout, allow_redirects=False,
             ) as response:
                 if not 200 <= response.status_code < 300:
