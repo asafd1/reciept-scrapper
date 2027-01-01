@@ -65,6 +65,21 @@ class _ManualRedirectSession(requests.Session):
         return None
 
 
+def bounded_request(session, method, url, timeout, maximum, **kwargs):
+    with session.request(method, url, timeout=timeout, stream=True, allow_redirects=False,
+                         headers={"Accept-Encoding": "identity"}, **kwargs) as response:
+        if response.status_code != 200:
+            raise ValueError("Unexpected report response status")
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise ValueError("Unexpected compressed report")
+        data = bytearray()
+        for chunk in response.iter_content(65536):
+            if len(data) + len(chunk) > maximum:
+                raise ValueError("Report exceeds size limit")
+            data.extend(chunk)
+        return bytes(data)
+
+
 def validate_url(url: str, allowed_hosts: list[str], *, require_https: bool = False) -> str:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()

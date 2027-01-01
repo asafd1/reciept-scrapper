@@ -130,3 +130,8 @@ logging:
     path: "logs/receipt_scraper.log"
     max_bytes: 10485760   # 10 MB
     backup_count: 5
+finance_reports:
+  enabled: false
+  folder:
+    name: Finance Reports
+    parent_id: root

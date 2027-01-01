@@ -54,6 +54,28 @@ def cli() -> None:
             stream.reconfigure(errors="backslashreplace")
 
 
+@cli.command("finance")
+@click.option("--config", "-c", default="config/config.yaml")
+@click.option("--dry-run", is_flag=True)
+@click.option("--limit", type=click.IntRange(min=1))
+def finance(config, dry_run, limit):
+    """Preview or archive configured finance reports."""
+    from src.finance import collect
+    cfg = load_config(config)
+    if not dry_run and not cfg.finance_reports.enabled:
+        raise click.ClickException("Enable finance_reports.enabled for live collection")
+    client = GmailClient(cfg.gmail.credentials_secret, cfg.gmail.token_secret,
+                         cfg.gmail.bws_config_file, cfg.gmail.token_bws_config_file)
+    try:
+        client.authenticate()
+        summary, failed = collect(client, cfg, dry_run, limit)
+    except Exception as exc:
+        raise click.ClickException(f"Finance setup failed ({type(exc).__name__}). Check recipients and Drive access.") from None
+    click.echo(summary)
+    if failed:
+        raise click.exceptions.Exit(1)
+
+
 @cli.command()
 @click.option("--config", "-c", default="config/config.yaml", show_default=True,
               help="Path to config.yaml")
@@ -157,13 +179,23 @@ def _process_unattended(config, dry_run, limit, verbose):
         resolver = ReceiptResolver(cfg, None, allow_discovery=False)
         phase = "message processing"
         _run(processor, storage, handler, cfg, dry_run, resolver, unattended=True)
+        if cfg.finance_reports.enabled:
+            from src.finance import collect
+            try:
+                summary, failures = collect(client, cfg, dry_run, limit)
+                handler.warnings.append(summary)
+                if failures:
+                    critical = RuntimeError("Finance messages require review")
+            except Exception as exc:
+                handler.warnings.append(f"Finance collection failed ({type(exc).__name__})")
+                critical = RuntimeError("Finance collection failed")
         bill_data_dir = os.environ.get("BILL_DATA_DIR") or os.environ.get("STATE_DIRECTORY")
         if bill_data_dir and not dry_run:
             phase = "bill import"
             bill_sync_failed = _check_recurring_bills(client.drive, cfg, Path(bill_data_dir), handler)
         if cfg.notifications.send_notifications:
             phase = "sender review"
-            _collect_new_senders(processor, handler)
+            _collect_new_senders(processor, handler, cfg)
     except ConnectionCheckError as exc:
         diagnostic = str(exc)
         logging.getLogger(__name__).error("%s", diagnostic)
@@ -485,9 +517,13 @@ def _offer_sender_blacklist(sender, config_path, cfg):
         click.echo(f"Added {domain} to the sender blacklist.")
 
 
-def _collect_new_senders(processor, handler):
+def _collect_new_senders(processor, handler, cfg):
+    if cfg.finance_reports.enabled:
+        from src.finance import reserved
     for thread in processor.get_receipt_threads(review=True, metadata_only=True):
         for message in thread["messages"]:
+            if cfg.finance_reports.enabled and reserved(message):
+                continue
             handler.record_new_sender(message)
 
 
@@ -577,6 +613,10 @@ def _run(
 
         try:
             for message in messages:
+                if cfg.finance_reports.enabled:
+                    from src.finance import reserved
+                    if reserved(message):
+                        continue
                 message_number += 1
                 if not unattended or dry_run:
                     _show_message(message, message_number)

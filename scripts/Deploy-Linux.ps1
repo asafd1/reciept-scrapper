@@ -32,7 +32,11 @@ foreach ($file in $required) {
 try {
     Push-Location $root
     try {
-        $vendors = @(Get-ChildItem -LiteralPath 'config/vendors' -Filter '*.yaml' -File | ForEach-Object { "config/vendors/$($_.Name)" })
+        $vendors = @(foreach ($directory in 'config/vendors', 'config/finance_vendors') {
+            if (Test-Path -LiteralPath $directory -PathType Container) {
+                Get-ChildItem -LiteralPath $directory -Filter '*.yaml' -File | ForEach-Object { "$directory/$($_.Name)" }
+            }
+        })
         & tar --exclude=__pycache__ --exclude='*.pyc' -cf $archive src config/__init__.py config/loader.py config/config_schema.py @required @vendors requirements.txt deploy/systemd scripts/Setup-Linux.sh scripts/receiptctl.sh
         if ($LASTEXITCODE -ne 0) { throw 'Could not create deployment archive' }
     } finally { Pop-Location }

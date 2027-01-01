@@ -109,7 +109,20 @@ class DiscoveryConfig(BaseModel):
     headless: bool = True
 
 
+class FinanceFolder(BaseModel):
+    name: str = Field(default="Finance Reports", min_length=1)
+    parent_id: str = Field(default="root", pattern=r"^[\w-]+$")
+
+
+class FinanceConfig(BaseModel, extra="forbid"):
+    enabled: bool = False
+    folder: FinanceFolder = Field(default_factory=FinanceFolder)
+    processed_label: str = Field(default="FinanceReportsProcessed", pattern=r"^[\w/-]+$")
+    lookback_days: int = Field(default=31, ge=1)
+
+
 class AppConfig(BaseModel):
+    finance_reports: FinanceConfig = Field(default_factory=FinanceConfig)
     gmail: GmailConfig = Field(default_factory=GmailConfig)
     email: EmailConfig = Field(default_factory=EmailConfig)
     drive: DriveConfig

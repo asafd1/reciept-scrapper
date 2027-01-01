@@ -68,7 +68,7 @@ to install or update the services and timer immediately afterward. See the
 | `receiptctl setup` | Install or update the services and daily timer. |
 | `receiptctl status` | Show scraper and dashboard status and the next scheduled run. |
 | `receiptctl logs` | Show recent scraper and dashboard logs. Add `-f` to follow live. |
-| `receiptctl run` | Collect Gmail receipts, import Drive bills, and send the daily summary. |
+| `receiptctl run` | Collect receipts and enabled finance reports, import Drive bills, and send the daily summary. |
 | `receiptctl import` | Import Drive bills from January 1 of this year through today. |
 | `receiptctl import --year 2025` | Import Drive bills dated in 2025. |
 | `receiptctl import --all-years` | Backfill or refresh older bills. |
@@ -663,3 +663,33 @@ discovery only. Add sanitized examples from several receipt dates to each
 vendor's regression fixtures before treating a new recipe as broadly reliable.
 For larger inboxes, consider a local index backed by the receipt identities now
 stored in Drive, to reduce duplicate lookups and support coordinated parallel runs.
+## Pension reports
+
+Copy the `finance_reports` section from `config/config.example.yaml` into
+your private `config/config.yaml`. Define `recipients` in each vendor recipe
+under `config/finance_vendors/`. Use stable folder aliases and the names
+from each greeting.
+
+```yaml
+recipients:
+  person-a:
+    greeting_names: ["Example Person A"]
+    password_secret: "FINANCE_PERSON_A"
+  person-b:
+    greeting_names: ["Example Person B"]
+```
+
+Each finance vendor recipe defines
+`recipient_pattern` with one capture group for the name in the email text.
+Use the optional
+`password_secret` per recipient for a Bitwarden secret containing the PDF
+password. The collector preserves encrypted files. It uses the Gmail delivery
+month in Israel time for filing.
+
+Run `python -m src.main finance --dry-run` to check recipient paths and folder
+creation. Set `finance_reports.enabled: true` and run
+`python -m src.main finance --limit 1` for a first upload. The enabled
+collector also runs with `process --unattended`. For password-protected report
+links, set `password_secret` to the recipient's Bitwarden secret name. The
+collector submits the password to the verified report form and preserves the
+downloaded PDF. Failed downloads leave the message pending.

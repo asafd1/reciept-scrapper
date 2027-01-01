@@ -27,6 +27,8 @@ config/bws-token-status.tmp
 !/config/vendors/mei-avivim.yaml
 !/config/vendors/bezeq.yaml
 
+/config/finance_vendors/*
+
 # Logs and runtime data
 logs/
 /diagnostics/

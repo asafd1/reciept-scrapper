@@ -10,7 +10,7 @@ The default target is the `scraper` alias in your local SSH configuration. SSH s
 | Set up on Linux | `receiptctl setup` | Installs or updates the scraper and dashboard services and the daily timer. Restarts the dashboard and activates the timer. |
 | Deploy and set up from Windows | `./scripts/Deploy-Linux.ps1 --setup` | Deploys, then opens an SSH terminal to run setup with sudo. |
 | Import on Linux | `receiptctl import` | Imports Drive bills from January 1 of this year through today. Use `--year YYYY` for one calendar year or `--all-years` to backfill across years. |
-| Run now on Linux | `receiptctl run` | Collects Gmail receipts, refreshes SQLite from Drive, and sends the daily summary. |
+| Run now on Linux | `receiptctl run` | Collects Gmail receipts and enabled finance reports, refreshes SQLite from Drive, and sends the daily summary. |
 
 For the first standalone setup, use the deployed script directly. Setup installs
 `receiptctl` at `/usr/local/bin/receiptctl`:
@@ -84,7 +84,7 @@ sudo -u receipt-scraper python3 -m venv /opt/receipt-scraper/.venv
 
 Reconnect over SSH after the group change so the new session receives membership in `receipt-scraper`. Run `id -nG` and confirm that `receipt-scraper` appears before deploying. If it does not, run `sudo usermod -aG receipt-scraper "$(id -un)"` and reconnect again. Without this membership, deployment fails when it changes the temporary directory's group. The service account owns the application; routine deployment performs writes as that account. The group also permits the SSH login user to write to the top-level application directory and makes the private transfer directory accessible to the service account.
 
-The deployment script copies the application, local `config/config.yaml`, `config/bws.json`, `config/bws-google-auth.json`, and vendor YAML to `/opt/receipt-scraper`. It overwrites those three server configuration files with the Windows copies; review them and the vendor YAML before deployment. It expects the standard paths shown above and permission to run commands as `receipt-scraper`. Provision the BWS runtime token separately.
+The deployment script copies the application, local `config/config.yaml`, `config/bws.json`, `config/bws-google-auth.json`, and vendor YAML from both config/vendors/ and config/finance_vendors/ to `/opt/receipt-scraper`. It overwrites those three server configuration files with the Windows copies; review them and the vendor YAML before deployment. It expects the standard paths shown above and permission to run commands as `receipt-scraper`. Provision the BWS runtime token separately.
 
 To allow the current script to use `sudo -n`, connect as the SSH login user and create a sudoers file with the syntax-checked editor:
 

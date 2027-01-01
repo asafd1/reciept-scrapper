@@ -84,7 +84,21 @@ class VendorFlow(StrictModel):
         return self
 
 
+class Recipient(StrictModel):
+    greeting_names: list[str] = Field(min_length=1)
+    password_secret: str | None = None
+
+
 class Vendor(VendorFlow):
+    recipients: dict[str, Recipient] = Field(default_factory=dict)
+    recipient_pattern: str | None = None
+
+    @model_validator(mode="after")
+    def validate_recipient_pattern(self):
+        if self.recipient_pattern is not None and re.compile(self.recipient_pattern).groups != 1:
+            raise ValueError("recipient_pattern requires exactly one capture group")
+        return self
+
     version: Literal[1] = 1
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{0,99}$")
     name: str
